@@ -19,6 +19,7 @@ export interface ColorParam {
   paramName: string;
   path: (string | number)[];
   rgba: RGBA;
+  originalRgba?: RGBA;
   relativePath: string;
 }
 

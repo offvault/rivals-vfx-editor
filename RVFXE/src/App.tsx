@@ -16,6 +16,7 @@ import {
   generateProceduralColors,
   inferRecipeFromLegacySession,
   applyRecipeToParams,
+  isEnemyParameter,
 } from '@/utils/color';
 import { setNestedValue, getFileName, normalizePath, pathsMatchSuffix, getPakReadyRelativePath, toPascalCaseHeroName, formatCustomLabel } from '@/utils/helpers';
 import { parseJsonAndExtractColors } from '@/services/colorParser';
@@ -361,7 +362,10 @@ export function App() {
     if (selectedParams.size === 0) { alert('No parameters selected.'); return; }
     const newRgba = hexToRgba(masterColor);
 
-    const isFullApplication = colorParams.length > 0 && selectedParams.size >= Math.floor(colorParams.length * 0.8);
+    const selectedList = colorParams.filter(p => selectedParams.has(p.id));
+    const isFullApplication = colorParams.length > 0 && selectedList.length >= Math.floor(colorParams.length * 0.8);
+    const isEnemyOnlyApplication = selectedList.length > 0 && selectedList.every(p => isEnemyParameter(p));
+
     if (isFullApplication) {
       setActiveRecipeTracker(prev => ({
         ...prev,
@@ -370,12 +374,17 @@ export function App() {
         preserveIntensity,
         ignoreGrayscale,
       }));
+    } else if (isEnemyOnlyApplication) {
+      setActiveRecipeTracker(prev => ({
+        ...prev,
+        enemyColor: masterColor,
+      }));
     }
 
     // Apply to current active slot
     const newParams = colorParams.map(p => {
       if (selectedParams.has(p.id)) {
-        return { ...p, rgba: applyColorToParam(p.rgba, newRgba, { preserveIntensity, ignoreGrayscale }) };
+        return { ...p, rgba: applyColorToParam(p.rgba, newRgba, { preserveIntensity, ignoreGrayscale, originalRgba: p.originalRgba }) };
       }
       return p;
     });
@@ -387,7 +396,7 @@ export function App() {
         if (s.slotId === activeSlotId) return s;
         const updated = s.colorParams.map(p => ({
           ...p,
-          rgba: applyColorToParam(p.rgba, newRgba, { preserveIntensity, ignoreGrayscale }),
+          rgba: applyColorToParam(p.rgba, newRgba, { preserveIntensity, ignoreGrayscale, originalRgba: p.originalRgba }),
         }));
         return {
           ...s,
@@ -443,17 +452,20 @@ export function App() {
   const applyShuffle = useCallback(() => {
     if (selectedParams.size === 0) { alert('No parameters selected.'); return; }
 
-    setActiveRecipeTracker(prev => ({
-      ...prev,
-      mode: isProceduralShuffle ? 'procedural' : 'shuffle',
-      shufflePalette: [...shuffleColors],
-      proceduralJitter: isProceduralShuffle ? proceduralJitter : undefined,
-      preserveIntensity,
-      ignoreGrayscale,
-    }));
+    const selectedList = colorParams.filter(p => selectedParams.has(p.id));
+    const isEnemyOnlySelection = selectedList.length > 0 && selectedList.every(p => isEnemyParameter(p));
+    if (!isEnemyOnlySelection) {
+      setActiveRecipeTracker(prev => ({
+        ...prev,
+        mode: isProceduralShuffle ? 'procedural' : 'shuffle',
+        shufflePalette: [...shuffleColors],
+        proceduralJitter: isProceduralShuffle ? proceduralJitter : undefined,
+        preserveIntensity,
+        ignoreGrayscale,
+      }));
+    }
 
     if (isProceduralShuffle) {
-      const selectedList = colorParams.filter(p => selectedParams.has(p.id));
       const generatedColors = generateProceduralColors(shuffleColors, selectedList.length, proceduralJitter);
       let colorIdx = 0;
       const newParams = colorParams.map(p => {
@@ -461,7 +473,7 @@ export function App() {
           const hex = generatedColors[colorIdx++];
           return {
             ...p,
-            rgba: applyColorToParam(p.rgba, hexToRgba(hex), { preserveIntensity, ignoreGrayscale }),
+            rgba: applyColorToParam(p.rgba, hexToRgba(hex), { preserveIntensity, ignoreGrayscale, originalRgba: p.originalRgba }),
           };
         }
         return p;
@@ -470,7 +482,7 @@ export function App() {
       debug.addLog(`✓ Applied procedural shuffle (${selectedList.length} unique colors)`);
     } else {
       const paramsByName: Record<string, ColorParam[]> = {};
-      colorParams.filter(p => selectedParams.has(p.id)).forEach(p => {
+      selectedList.forEach(p => {
         if (!paramsByName[p.paramName]) paramsByName[p.paramName] = [];
         paramsByName[p.paramName].push(p);
       });
@@ -484,7 +496,16 @@ export function App() {
       const newParams = colorParams.map(p => {
         if (selectedParams.has(p.id)) {
           const newColorHex = paramToColorMap[p.id];
-          if (newColorHex) return { ...p, rgba: applyColorToParam(p.rgba, hexToRgba(newColorHex), { preserveIntensity, ignoreGrayscale }) };
+          if (newColorHex) {
+            return {
+              ...p,
+              rgba: applyColorToParam(p.rgba, hexToRgba(newColorHex), {
+                preserveIntensity,
+                ignoreGrayscale,
+                originalRgba: p.originalRgba,
+              }),
+            };
+          }
         }
         return p;
       });
@@ -773,8 +794,13 @@ export function App() {
 
         // Determine effective recipe
         let effectiveRecipe: RvfxpRecipe | undefined = slot.recipe;
-        if (!effectiveRecipe && slot.sessionData && slot.sessionData.length > 0) {
-          effectiveRecipe = inferRecipeFromLegacySession(slot.sessionData);
+        if (slot.sessionData && slot.sessionData.length > 0) {
+          const inferred = inferRecipeFromLegacySession(slot.sessionData);
+          if (!effectiveRecipe) {
+            effectiveRecipe = inferred;
+          } else if (!effectiveRecipe.enemyColor && inferred.enemyColor) {
+            effectiveRecipe = { ...effectiveRecipe, enemyColor: inferred.enemyColor };
+          }
         }
 
         // Apply recipe math if present
@@ -782,19 +808,26 @@ export function App() {
           applyRecipeToParams(slotParams, effectiveRecipe);
         }
 
-        // Apply explicit sessionData overrides if provided
+        // Apply explicit sessionData overrides if provided (strictly separating enemy vs non-enemy fallback keys)
         if (slot.sessionData && slot.sessionData.length > 0) {
-          const sessionMap = new Map<string, RGBA>();
+          const exactMap = new Map<string, RGBA>();
+          const friendlyFileMap = new Map<string, RGBA>();
+          const enemyFileMap = new Map<string, RGBA>();
           for (const e of slot.sessionData) {
             if (e.rgba) {
-              sessionMap.set(`${normalizePath(e.relativePath)}::${e.paramName}`, e.rgba);
-              sessionMap.set(`${getFileName(e.relativePath).toLowerCase().replace(/\.json$/i, '').replace(/\.uasset$/i, '')}::${e.paramName}`, e.rgba);
+              exactMap.set(`${normalizePath(e.relativePath)}::${e.paramName}`, e.rgba);
+              const fKey = `${getFileName(e.relativePath).toLowerCase().replace(/\.json$/i, '').replace(/\.uasset$/i, '')}::${e.paramName}`;
+              if (isEnemyParameter(e)) {
+                enemyFileMap.set(fKey, e.rgba);
+              } else {
+                friendlyFileMap.set(fKey, e.rgba);
+              }
             }
           }
           for (const param of slotParams) {
             const exactKey = `${normalizePath(param.relativePath)}::${param.paramName}`;
             const fileKey = `${getFileName(param.relativePath).toLowerCase().replace(/\.json$/i, '').replace(/\.uasset$/i, '')}::${param.paramName}`;
-            const matchRgba = sessionMap.get(exactKey) || sessionMap.get(fileKey);
+            const matchRgba = exactMap.get(exactKey) || (isEnemyParameter(param) ? enemyFileMap.get(fileKey) : friendlyFileMap.get(fileKey));
             if (matchRgba) {
               param.rgba = {
                 R: matchRgba.R ?? param.rgba.R,
@@ -956,7 +989,9 @@ export function App() {
         ]);
 
         const jsonPathsForConversion: string[] = [];
+        const editedTempFiles: string[] = [];
         const jsonDumpDir = options.exportJson ? `${outputPath}/${cleanModFolder}/JSON` : null;
+        let jsonDumpFailedCount = 0;
 
         for (const keyPath of fileKeys) {
           const sourceInfo = uassetSourceMap[keyPath];
@@ -978,22 +1013,33 @@ export function App() {
               }
             }
 
-            // 1. JSON Dumps if requested
+            // 1. JSON Dumps if requested (isolated try/catch so optional dumps never block mod packaging)
             if (jsonDumpDir) {
-              const outJsonPath = `${jsonDumpDir}/${keyPath.replace(/\.uasset$/i, '.json')}`;
-              const parentDir = outJsonPath.substring(0, Math.max(outJsonPath.lastIndexOf('/'), outJsonPath.lastIndexOf('\\')));
-              await tauri.createDirectory(parentDir).catch(() => {});
-              await tauri.writeTextFile(outJsonPath, JSON.stringify(fileJson, null, 2));
+              try {
+                const outJsonPath = `${jsonDumpDir}/${keyPath.replace(/\.uasset$/i, '.json')}`;
+                const parentDir = outJsonPath.substring(0, Math.max(outJsonPath.lastIndexOf('/'), outJsonPath.lastIndexOf('\\')));
+                await tauri.createDirectory(parentDir);
+                await tauri.writeTextFile(outJsonPath, JSON.stringify(fileJson, null, 2));
+              } catch (dumpErr) {
+                jsonDumpFailedCount++;
+                if (jsonDumpFailedCount === 1) {
+                  debug.addLog(`⚠ Failed writing JSON dump for ${keyPath}: ${dumpErr}`);
+                }
+              }
             }
 
-            // 2. Write patched JSON back to sourceInfo.jsonPath
-            await tauri.writeTextFile(sourceInfo.jsonPath, JSON.stringify(fileJson, null, 2));
+            // 2. Write patched JSON to a temporary .edited file (preserve vanilla cached sourceInfo.jsonPath!)
+            const editedPath = `${sourceInfo.jsonPath}.edited`;
+            await tauri.writeTextFile(editedPath, JSON.stringify(fileJson));
+            editedTempFiles.push(editedPath);
 
             const outRelPath = options.pakReady
               ? getPakReadyRelativePath(keyPath, cleanModFolder)
               : `${cleanModFolder}/${keyPath.replace(/\.json$/i, '.uasset')}`;
-            jsonPathsForConversion.push(`${sourceInfo.jsonPath},${outRelPath}`);
-          } catch (e) {}
+            jsonPathsForConversion.push(`${editedPath},${outRelPath}`);
+          } catch (e) {
+            debug.addLog(`⚠ Failed staging ${keyPath}: ${e}`);
+          }
         }
 
         // 3. Write Recipe .rvfxp Preset if requested
@@ -1024,30 +1070,40 @@ export function App() {
           debug.addLog(`✓ Exported recipe preset to ${presetPath}`);
         }
 
-        // 4. Raw Loose UAssets if requested
-        if (options.exportRawUassets && jsonPathsForConversion.length > 0) {
-          await tauri.packageIostoreMod({
-            mod_name: cleanModFolder,
-            output_dir: outputPath,
-            json_paths: jsonPathsForConversion,
-            target_format: 'raw_uassets',
-            compress: false,
-            create_zip: false,
-          });
-          debug.addLog(`✓ Exported raw loose UAssets for ${cleanModFolder}`);
+        if ((options.exportRawUassets || options.exportIoStore) && jsonPathsForConversion.length === 0) {
+          throw new Error(`No assets could be staged for ${cleanModFolder}. Check Console logs for details.`);
         }
 
-        // 5. Game-Ready IoStore Mod if requested
-        if (options.exportIoStore && jsonPathsForConversion.length > 0) {
-          await tauri.packageIostoreMod({
-            mod_name: cleanModFolder,
-            output_dir: outputPath,
-            json_paths: jsonPathsForConversion,
-            target_format: 'iostore',
-            compress: options.compressOodle,
-            create_zip: options.exportZip,
-          });
-          debug.addLog(`✓ Packaged IoStore mod for ${cleanModFolder}`);
+        try {
+          // 4. Raw Loose UAssets if requested
+          if (options.exportRawUassets && jsonPathsForConversion.length > 0) {
+            await tauri.packageIostoreMod({
+              mod_name: cleanModFolder,
+              output_dir: outputPath,
+              json_paths: jsonPathsForConversion,
+              target_format: 'raw_uassets',
+              compress: false,
+              create_zip: false,
+            });
+            debug.addLog(`✓ Exported raw loose UAssets for ${cleanModFolder}`);
+          }
+
+          // 5. Game-Ready IoStore Mod if requested
+          if (options.exportIoStore && jsonPathsForConversion.length > 0) {
+            await tauri.packageIostoreMod({
+              mod_name: cleanModFolder,
+              output_dir: outputPath,
+              json_paths: jsonPathsForConversion,
+              target_format: 'iostore',
+              compress: options.compressOodle,
+              create_zip: options.exportZip,
+            });
+            debug.addLog(`✓ Packaged IoStore mod for ${cleanModFolder}`);
+          }
+        } finally {
+          if (editedTempFiles.length > 0) {
+            await tauri.cleanupTempFiles(editedTempFiles).catch(() => {});
+          }
         }
 
         setSaveStatus(`Saved ${cleanModFolder} successfully!`);
@@ -1098,7 +1154,9 @@ export function App() {
           ]);
 
           const jsonPathsForConversion: string[] = [];
+          const editedTempFiles: string[] = [];
           const jsonDumpDir = options.exportJson ? `${outputPath}/${cleanModFolder}/JSON` : null;
+          let jsonDumpFailedCount = 0;
 
           for (const keyPath of fileKeys) {
             const sourceInfo = slot.uassetSourceMap[keyPath];
@@ -1120,22 +1178,33 @@ export function App() {
                 }
               }
 
-              // 1. JSON Dumps if requested
+              // 1. JSON Dumps if requested (isolated try/catch so optional dumps never block mod packaging)
               if (jsonDumpDir) {
-                const outJsonPath = `${jsonDumpDir}/${keyPath.replace(/\.uasset$/i, '.json')}`;
-                const parentDir = outJsonPath.substring(0, Math.max(outJsonPath.lastIndexOf('/'), outJsonPath.lastIndexOf('\\')));
-                await tauri.createDirectory(parentDir).catch(() => {});
-                await tauri.writeTextFile(outJsonPath, JSON.stringify(fileJson, null, 2));
+                try {
+                  const outJsonPath = `${jsonDumpDir}/${keyPath.replace(/\.uasset$/i, '.json')}`;
+                  const parentDir = outJsonPath.substring(0, Math.max(outJsonPath.lastIndexOf('/'), outJsonPath.lastIndexOf('\\')));
+                  await tauri.createDirectory(parentDir);
+                  await tauri.writeTextFile(outJsonPath, JSON.stringify(fileJson, null, 2));
+                } catch (dumpErr) {
+                  jsonDumpFailedCount++;
+                  if (jsonDumpFailedCount === 1) {
+                    debug.addLog(`⚠ Failed writing JSON dump for ${keyPath}: ${dumpErr}`);
+                  }
+                }
               }
 
-              // 2. Write patched JSON back to sourceInfo.jsonPath
-              await tauri.writeTextFile(sourceInfo.jsonPath, JSON.stringify(fileJson, null, 2));
+              // 2. Write patched JSON to a temporary .edited file (preserve vanilla cached sourceInfo.jsonPath!)
+              const editedPath = `${sourceInfo.jsonPath}.edited`;
+              await tauri.writeTextFile(editedPath, JSON.stringify(fileJson));
+              editedTempFiles.push(editedPath);
 
               const outRelPath = options.pakReady
                 ? getPakReadyRelativePath(keyPath, cleanModFolder)
                 : `${cleanModFolder}/${keyPath.replace(/\.json$/i, '.uasset')}`;
-              jsonPathsForConversion.push(`${sourceInfo.jsonPath},${outRelPath}`);
-            } catch (e) {}
+              jsonPathsForConversion.push(`${editedPath},${outRelPath}`);
+            } catch (e) {
+              debug.addLog(`⚠ Failed staging ${keyPath} for ${cleanModFolder}: ${e}`);
+            }
           }
 
           // 3. Write Recipe .rvfxp Preset for this slot
@@ -1166,34 +1235,45 @@ export function App() {
             await tauri.writeTextFile(slotPresetPath, JSON.stringify(slotPreset, null, 2));
           }
 
-          // 4. Raw Loose UAssets if requested
-          if (options.exportRawUassets && jsonPathsForConversion.length > 0) {
-            await tauri.packageIostoreMod({
-              mod_name: cleanModFolder,
-              output_dir: outputPath,
-              json_paths: jsonPathsForConversion,
-              target_format: 'raw_uassets',
-              compress: false,
-              create_zip: false,
-            });
+          if ((options.exportRawUassets || options.exportIoStore) && jsonPathsForConversion.length === 0) {
+            debug.addLog(`❌ Skipping packaging for ${cleanModFolder}: 0 assets were staged.`);
+            tauri.logFrontendMessage('ERROR', `[Mod Packaging] 0 assets staged for '${cleanModFolder}' (${fileKeys.size} keys)`).catch(() => {});
           }
 
-          // 5. Game-Ready IoStore Mod if requested
-          if (options.exportIoStore && jsonPathsForConversion.length > 0) {
-            const packRes = await tauri.packageIostoreMod({
-              mod_name: cleanModFolder,
-              output_dir: outputPath,
-              json_paths: jsonPathsForConversion,
-              target_format: 'iostore',
-              compress: options.compressOodle,
-              create_zip: !isBundled && options.exportZip,
-              bundle_name: bundleName || null,
-            });
+          try {
+            // 4. Raw Loose UAssets if requested
+            if (options.exportRawUassets && jsonPathsForConversion.length > 0) {
+              await tauri.packageIostoreMod({
+                mod_name: cleanModFolder,
+                output_dir: outputPath,
+                json_paths: jsonPathsForConversion,
+                target_format: 'raw_uassets',
+                compress: false,
+                create_zip: false,
+              });
+            }
 
-            if (isBundled && bundleName) {
-              if (packRes.utocPath) bundleGroupFiles[bundleName].push(packRes.utocPath);
-              if (packRes.ucasPath) bundleGroupFiles[bundleName].push(packRes.ucasPath);
-              if (packRes.pakPath) bundleGroupFiles[bundleName].push(packRes.pakPath);
+            // 5. Game-Ready IoStore Mod if requested
+            if (options.exportIoStore && jsonPathsForConversion.length > 0) {
+              const packRes = await tauri.packageIostoreMod({
+                mod_name: cleanModFolder,
+                output_dir: outputPath,
+                json_paths: jsonPathsForConversion,
+                target_format: 'iostore',
+                compress: options.compressOodle,
+                create_zip: !isBundled && options.exportZip,
+                bundle_name: bundleName || null,
+              });
+
+              if (isBundled && bundleName) {
+                if (packRes.utocPath) bundleGroupFiles[bundleName].push(packRes.utocPath);
+                if (packRes.ucasPath) bundleGroupFiles[bundleName].push(packRes.ucasPath);
+                if (packRes.pakPath) bundleGroupFiles[bundleName].push(packRes.pakPath);
+              }
+            }
+          } finally {
+            if (editedTempFiles.length > 0) {
+              await tauri.cleanupTempFiles(editedTempFiles).catch(() => {});
             }
           }
 
@@ -1551,13 +1631,11 @@ export function App() {
 
     if (isWorkspace) {
       const activeRecipe = compileCurrentRecipe();
-      const activeSessionData: SessionEntry[] = colorParams
-        .filter(p => selectedParams.has(p.id))
-        .map(p => ({
-          relativePath: p.relativePath.replace(/\.json$/i, ''),
-          paramName: p.paramName,
-          rgba: p.rgba,
-        }));
+      const activeSessionData: SessionEntry[] = colorParams.map(p => ({
+        relativePath: p.relativePath.replace(/\.json$/i, ''),
+        paramName: p.paramName,
+        rgba: p.rgba,
+      }));
 
       const exportSlots: RvfxpSlot[] = batchSlots.map(s => {
         if (s.slotId === activeSlotId) {
@@ -1571,13 +1649,11 @@ export function App() {
             sessionData: activeSessionData,
           };
         } else {
-          const slotData: SessionEntry[] = s.colorParams
-            .filter(p => s.selectedParams.has(p.id))
-            .map(p => ({
-              relativePath: p.relativePath.replace(/\.json$/i, ''),
-              paramName: p.paramName,
-              rgba: p.rgba,
-            }));
+          const slotData: SessionEntry[] = s.colorParams.map(p => ({
+            relativePath: p.relativePath.replace(/\.json$/i, ''),
+            paramName: p.paramName,
+            rgba: p.rgba,
+          }));
           return {
             slotId: s.slotId,
             heroId: s.heroId,

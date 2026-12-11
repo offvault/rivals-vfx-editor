@@ -99,17 +99,22 @@ export function applyColorToParam(
     preserveIntensity: boolean;
     ignoreGrayscale: boolean;
     ignoreGrayscaleCheck?: boolean;
+    originalRgba?: RGBA;
   }
 ): RGBA {
-  const isGrayscale = currentRgba.R === currentRgba.G && currentRgba.G === currentRgba.B;
+  const grayscaleRef = options.originalRgba ?? currentRgba;
+  const isGrayscale = grayscaleRef.R === grayscaleRef.G && grayscaleRef.G === grayscaleRef.B;
 
   if (!options.ignoreGrayscaleCheck && options.ignoreGrayscale && isGrayscale) {
-    console.debug('[applyColorToParam] Skipping grayscale param', { currentRgba });
+    console.debug('[applyColorToParam] Skipping grayscale param', { grayscaleRef });
     return currentRgba;
   }
 
   if (options.preserveIntensity) {
-    const originalIntensity = Math.max(currentRgba.R, currentRgba.G, currentRgba.B);
+    let originalIntensity = Math.max(currentRgba.R, currentRgba.G, currentRgba.B);
+    if (originalIntensity === 0 && options.originalRgba) {
+      originalIntensity = Math.max(options.originalRgba.R, options.originalRgba.G, options.originalRgba.B);
+    }
     if (originalIntensity === 0) return { ...currentRgba, R: 0, G: 0, B: 0 };
 
     const maxNew = Math.max(newColor.r, newColor.g, newColor.b);
@@ -491,6 +496,7 @@ export function applyRecipeToParams(params: ColorParam[], recipe: RvfxpRecipe): 
     let newRgba = applyColorToParam(param.rgba, targetRgb, {
       preserveIntensity: recipe.preserveIntensity ?? true,
       ignoreGrayscale: recipe.ignoreGrayscale ?? true,
+      originalRgba: param.originalRgba,
     });
 
     // Apply hue shift if any

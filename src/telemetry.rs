@@ -167,6 +167,7 @@ pub fn start_telemetry_monitor() {
     let _ = std::thread::Builder::new()
         .name("rvfx-telemetry-daemon".to_string())
         .spawn(move || {
+            let mut last_pressure_warn = std::time::Instant::now() - std::time::Duration::from_secs(120);
             loop {
                 if !is_telemetry_enabled() {
                     std::thread::sleep(std::time::Duration::from_secs(5));
@@ -180,16 +181,19 @@ pub fn start_telemetry_monitor() {
 
                 let snap = sample_telemetry();
 
-                // High Memory Pressure Alerts (App RAM > 800 MB or System RAM > 85%)
+                // High Memory Pressure Alerts (App RAM > 800 MB or System RAM > 85%), rate-limited to once per 60s
                 if snap.app_ram_mb >= 800 || snap.ram_percent >= 85.0 {
-                    log_warn(format!(
-                        "HIGH MEMORY PRESSURE ALERT: App RAM: {} MB | System RAM: {:.1}/{:.1} GB ({}%) | CPU: {:.0}%",
-                        snap.app_ram_mb,
-                        snap.used_ram_mb as f64 / 1024.0,
-                        snap.total_ram_mb as f64 / 1024.0,
-                        snap.ram_percent as u32,
-                        snap.cpu_percent
-                    ));
+                    if last_pressure_warn.elapsed() >= std::time::Duration::from_secs(60) {
+                        last_pressure_warn = std::time::Instant::now();
+                        log_warn(format!(
+                            "HIGH MEMORY PRESSURE ALERT: App RAM: {} MB | System RAM: {:.1}/{:.1} GB ({}%) | CPU: {:.0}%",
+                            snap.app_ram_mb,
+                            snap.used_ram_mb as f64 / 1024.0,
+                            snap.total_ram_mb as f64 / 1024.0,
+                            snap.ram_percent as u32,
+                            snap.cpu_percent
+                        ));
+                    }
                 }
             }
         });

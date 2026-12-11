@@ -112,8 +112,8 @@ export function AutoTwelveColorModal({
         for (const param of colorParams) {
           const isEnemy = isEnemyParameter(param);
           const newRgba = isEnemy
-            ? applyColorToParam(param.rgba, enemyRgb, { preserveIntensity, ignoreGrayscale })
-            : applyColorToParam(param.rgba, themeRgb, { preserveIntensity, ignoreGrayscale });
+            ? applyColorToParam(param.rgba, enemyRgb, { preserveIntensity, ignoreGrayscale, originalRgba: param.originalRgba })
+            : applyColorToParam(param.rgba, themeRgb, { preserveIntensity, ignoreGrayscale, originalRgba: param.originalRgba });
 
           themeSessionData.push({
             relativePath: param.relativePath.replace(/\.json$/i, ''),
@@ -126,8 +126,9 @@ export function AutoTwelveColorModal({
           paramsByFile.set(param.relativePath, list);
         }
 
-        // Write modified JSONs to disk on-demand with minimal memory footprint
+        // Write modified JSONs to temporary .edited files so cached vanilla JSONs remain pristine
         const jsonPathsForConversion: string[] = [];
+        const editedTempFiles: string[] = [];
         for (const [keyPath, items] of paramsByFile.entries()) {
           const sourceInfo = uassetSourceMap[keyPath];
           if (sourceInfo && sourceInfo.jsonPath) {
@@ -142,15 +143,19 @@ export function AutoTwelveColorModal({
               for (const item of items) {
                 setNestedValue(fileJson, item.param.path, item.newRgba);
               }
-              await tauri.writeTextFile(sourceInfo.jsonPath, JSON.stringify(fileJson, null, 2));
+              const editedPath = `${sourceInfo.jsonPath}.edited`;
+              await tauri.writeTextFile(editedPath, JSON.stringify(fileJson));
+              editedTempFiles.push(editedPath);
 
               // Universal dynamic pak-ready path resolution
               const outRelPath = pakReady
                 ? getPakReadyRelativePath(keyPath, modFolderName)
                 : `${modFolderName}/${keyPath.replace(/\.json$/i, '.uasset')}`;
 
-              jsonPathsForConversion.push(`${sourceInfo.jsonPath},${outRelPath}`);
-            } catch (e) {}
+              jsonPathsForConversion.push(`${editedPath},${outRelPath}`);
+            } catch (e) {
+              addDebugLog(`Warning: failed staging ${keyPath}: ${e}`);
+            }
           }
         }
 
@@ -205,6 +210,10 @@ export function AutoTwelveColorModal({
           if (packageRes.utocPath) allContainerFiles.push(packageRes.utocPath);
           if (packageRes.ucasPath) allContainerFiles.push(packageRes.ucasPath);
           if (packageRes.pakPath) allContainerFiles.push(packageRes.pakPath);
+        }
+
+        if (editedTempFiles.length > 0) {
+          await tauri.cleanupTempFiles(editedTempFiles).catch(() => {});
         }
 
         addDebugLog(`✓ Generated ${theme.name} -> ${modFolderName}`);

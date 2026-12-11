@@ -273,3 +273,7 @@ export async function pruneUnusedHeroAssets(jsonPaths: string[], uassetPaths: st
   return invoke('prune_unused_hero_assets', { jsonPaths, uassetPaths });
 }
 
+export async function cleanupTempFiles(paths: string[]): Promise<number> {
+  return invoke('cleanup_temp_files', { paths });
+}
+

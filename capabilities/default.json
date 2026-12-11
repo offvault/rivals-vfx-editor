@@ -49,6 +49,20 @@
       ]
     },
     {
+      "identifier": "fs:allow-mkdir",
+      "allow": [
+        {
+          "path": "$TEMP/**"
+        },
+        {
+          "path": "$APPDATA/**"
+        },
+        {
+          "path": "**/*"
+        }
+      ]
+    },
+    {
       "identifier": "fs:allow-stat",
       "allow": [
         {

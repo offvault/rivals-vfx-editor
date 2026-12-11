@@ -1,4 +1,4 @@
-import type { RGBA, RGBNormalized, SessionEntry, RvfxpRecipe, ColorParam } from '@/types';
+import type { RGBA, RGBNormalized, SessionEntry, RvfxpRecipe, ColorParam } from "@/types";
 
 /**
  * Convert RGBA (potentially HDR, values > 1.0) to a displayable hex string.
@@ -13,7 +13,7 @@ export function rgbaToDisplayHex(r: number, g: number, b: number): string {
   const toHex = (c: number): string => {
     const numC = Number.isNaN(c) ? 0 : Number(c);
     const hex = Math.round(numC * 255).toString(16);
-    return hex.length === 1 ? '0' + hex : hex;
+    return hex.length === 1 ? "0" + hex : hex;
   };
   return `#${toHex(normR)}${toHex(normG)}${toHex(normB)}`;
 }
@@ -22,7 +22,9 @@ export function rgbaToDisplayHex(r: number, g: number, b: number): string {
  * Convert a hex color string (#RGB or #RRGGBB) to normalized 0–1 RGB.
  */
 export function hexToRgba(hex: string): RGBNormalized {
-  let r = 0, g = 0, b = 0;
+  let r = 0,
+    g = 0,
+    b = 0;
   if (hex.length === 4) {
     r = parseInt(hex[1] + hex[1], 16);
     g = parseInt(hex[2] + hex[2], 16);
@@ -55,9 +57,15 @@ export function rgbToHsl(r: number, g: number, b: number): [number, number, numb
     const d = max - min;
     s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
     switch (max) {
-      case r_norm: h = (g_norm - b_norm) / d + (g_norm < b_norm ? 6 : 0); break;
-      case g_norm: h = (b_norm - r_norm) / d + 2; break;
-      case b_norm: h = (r_norm - g_norm) / d + 4; break;
+      case r_norm:
+        h = (g_norm - b_norm) / d + (g_norm < b_norm ? 6 : 0);
+        break;
+      case g_norm:
+        h = (b_norm - r_norm) / d + 2;
+        break;
+      case b_norm:
+        h = (r_norm - g_norm) / d + 4;
+        break;
     }
     h /= 6;
   }
@@ -100,20 +108,24 @@ export function applyColorToParam(
     ignoreGrayscale: boolean;
     ignoreGrayscaleCheck?: boolean;
     originalRgba?: RGBA;
-  }
+  },
 ): RGBA {
   const grayscaleRef = options.originalRgba ?? currentRgba;
   const isGrayscale = grayscaleRef.R === grayscaleRef.G && grayscaleRef.G === grayscaleRef.B;
 
   if (!options.ignoreGrayscaleCheck && options.ignoreGrayscale && isGrayscale) {
-    console.debug('[applyColorToParam] Skipping grayscale param', { grayscaleRef });
+    console.debug("[applyColorToParam] Skipping grayscale param", { grayscaleRef });
     return currentRgba;
   }
 
   if (options.preserveIntensity) {
     let originalIntensity = Math.max(currentRgba.R, currentRgba.G, currentRgba.B);
     if (originalIntensity === 0 && options.originalRgba) {
-      originalIntensity = Math.max(options.originalRgba.R, options.originalRgba.G, options.originalRgba.B);
+      originalIntensity = Math.max(
+        options.originalRgba.R,
+        options.originalRgba.G,
+        options.originalRgba.B,
+      );
     }
     if (originalIntensity === 0) return { ...currentRgba, R: 0, G: 0, B: 0 };
 
@@ -141,7 +153,7 @@ export function applyColorToParam(
 export function applyHueShiftToRgba(
   rgba: RGBA,
   hueShiftDegrees: number,
-  ignoreGrayscale: boolean
+  ignoreGrayscale: boolean,
 ): RGBA {
   const isGrayscale = rgba.R === rgba.G && rgba.G === rgba.B;
   if (ignoreGrayscale && isGrayscale) return rgba;
@@ -149,7 +161,7 @@ export function applyHueShiftToRgba(
   const originalIntensity = Math.max(rgba.R, rgba.G, rgba.B);
   const [h, s, l] = rgbToHsl(rgba.R, rgba.G, rgba.B);
 
-  let newHue = h + (hueShiftDegrees / 360);
+  let newHue = h + hueShiftDegrees / 360;
   if (newHue < 0) newHue += 1;
   if (newHue > 1) newHue -= 1;
 
@@ -173,9 +185,14 @@ export function isValidHex(hex: string): boolean {
 /**
  * Checks whether a given parameter is an Enemy VFX parameter.
  */
-export function isEnemyParameter(param: { paramName: string; fileName?: string; relativePath?: string }): boolean {
-  const combined = `${param.paramName} ${param.fileName || ''} ${param.relativePath || ''}`.toLowerCase();
-  return combined.includes('enemy');
+export function isEnemyParameter(param: {
+  paramName: string;
+  fileName?: string;
+  relativePath?: string;
+}): boolean {
+  const combined =
+    `${param.paramName} ${param.fileName || ""} ${param.relativePath || ""}`.toLowerCase();
+  return combined.includes("enemy");
 }
 
 /**
@@ -186,7 +203,7 @@ export function invertColorRgba(rgba: RGBA): RGBA {
   if (isGrayscale) {
     // For grayscale, invert intensity (1 - value)
     const maxVal = Math.max(rgba.R, rgba.G, rgba.B, 1.0);
-    const inverted = Math.max(0, 1.0 - (rgba.R / maxVal)) * maxVal;
+    const inverted = Math.max(0, 1.0 - rgba.R / maxVal) * maxVal;
     return { ...rgba, R: inverted, G: inverted, B: inverted };
   }
 
@@ -204,16 +221,19 @@ const GOLDEN_RATIO_CONJUGATE = 0.618033988749895;
 export function generateProceduralColors(
   sampleHexes: string[],
   count: number,
-  jitterAmount = 0.35
+  jitterAmount = 0.35,
 ): string[] {
-  if (sampleHexes.length === 0) return ['#ffffff'];
+  if (sampleHexes.length === 0) return ["#ffffff"];
   if (count <= 0) return [];
 
   const validSamples = sampleHexes.filter(isValidHex);
-  const palette = validSamples.length > 0 ? validSamples : ['#3b82f6', '#10b981', '#f59e0b', '#ec4899', '#8b5cf6'];
+  const palette =
+    validSamples.length > 0
+      ? validSamples
+      : ["#3b82f6", "#10b981", "#f59e0b", "#ec4899", "#8b5cf6"];
 
   // Convert palette to HSL
-  const hslPalette = palette.map(hex => {
+  const hslPalette = palette.map((hex) => {
     const rgb = hexToRgba(hex);
     return rgbToHsl(rgb.r, rgb.g, rgb.b);
   });
@@ -253,12 +273,12 @@ export function generateProceduralColors(
 
     // Vibrancy Guardrails:
     // Clamp saturation to [0.65, 1.0] to guarantee rich, vivid VFX (prevent gray/brown mud)
-    const baseSat = Math.max(s1 * (1 - t) + s2 * t, 0.70);
+    const baseSat = Math.max(s1 * (1 - t) + s2 * t, 0.7);
     const finalS = Math.min(1.0, Math.max(0.65, baseSat + (rand2 - 0.5) * jitterAmount * 0.2));
 
     // Clamp lightness to [0.45, 0.68] to avoid murky blacks or washed-out whites
     const baseLit = l1 * (1 - t) + l2 * t;
-    const targetLit = (baseLit >= 0.35 && baseLit <= 0.75) ? baseLit : 0.55;
+    const targetLit = baseLit >= 0.35 && baseLit <= 0.75 ? baseLit : 0.55;
     const finalL = Math.min(0.68, Math.max(0.45, targetLit + (rand3 - 0.5) * jitterAmount * 0.15));
 
     const [r, g, b] = hslToRgb(finalH, finalS, finalL);
@@ -276,10 +296,10 @@ export function generateProceduralColors(
 export function inferRecipeFromLegacySession(sessionData: SessionEntry[]): RvfxpRecipe {
   if (!sessionData || sessionData.length === 0) {
     return {
-      mode: 'single',
-      masterColor: '#ffffff',
-      enemyColor: '#38bdf8',
-      shufflePalette: ['#ffffff'],
+      mode: "single",
+      masterColor: "#ffffff",
+      enemyColor: "#38bdf8",
+      shufflePalette: ["#ffffff"],
       preserveIntensity: true,
       ignoreGrayscale: true,
       proceduralJitter: 0.35,
@@ -316,7 +336,7 @@ export function inferRecipeFromLegacySession(sessionData: SessionEntry[]): Rvfxp
     return s > 0.08;
   };
 
-  const chromaticFriendly = friendlyEntries.filter(e => isChromatic(e.rgba));
+  const chromaticFriendly = friendlyEntries.filter((e) => isChromatic(e.rgba));
   const candidateEntries = chromaticFriendly.length > 0 ? chromaticFriendly : friendlyEntries;
 
   // 2. Group friendly hues into 12 buckets (30° each) to find dominant clusters
@@ -341,7 +361,7 @@ export function inferRecipeFromLegacySession(sessionData: SessionEntry[]): Rvfxp
   for (const entry of candidateEntries) {
     const { R, G, B, A } = entry.rgba;
     allPeaks.push(Math.max(R, G, B));
-    if (typeof A === 'number') allAlphas.push(A);
+    if (typeof A === "number") allAlphas.push(A);
 
     // Normalize HDR values by dividing by max(R,G,B, 1.0)
     const maxChan = Math.max(R, G, B, 1.0);
@@ -360,10 +380,10 @@ export function inferRecipeFromLegacySession(sessionData: SessionEntry[]): Rvfxp
   }
 
   // Sort buckets by count descending
-  const populatedBuckets = buckets.filter(b => b.count > 0).sort((a, b) => b.count - a.count);
+  const populatedBuckets = buckets.filter((b) => b.count > 0).sort((a, b) => b.count - a.count);
 
-  let masterColor = '#ffffff';
-  let mode: 'single' | 'shuffle' | 'procedural' | '12color' = 'single';
+  let masterColor = "#ffffff";
+  let mode: "single" | "shuffle" | "procedural" | "12color" = "single";
   const shufflePalette: string[] = [];
 
   if (populatedBuckets.length > 0) {
@@ -390,22 +410,28 @@ export function inferRecipeFromLegacySession(sessionData: SessionEntry[]): Rvfxp
     }
 
     if (shufflePalette.length > 1) {
-      mode = 'shuffle';
+      mode = "shuffle";
     }
   }
 
   // 3. Determine enemyColor
-  const chromaticEnemy = enemyEntries.filter(e => isChromatic(e.rgba));
+  const chromaticEnemy = enemyEntries.filter((e) => isChromatic(e.rgba));
   let enemyColor: string;
   if (chromaticEnemy.length > 0) {
-    let eSumR = 0, eSumG = 0, eSumB = 0;
+    let eSumR = 0,
+      eSumG = 0,
+      eSumB = 0;
     for (const e of chromaticEnemy) {
       const maxChan = Math.max(e.rgba.R, e.rgba.G, e.rgba.B, 1.0);
       eSumR += e.rgba.R / maxChan;
       eSumG += e.rgba.G / maxChan;
       eSumB += e.rgba.B / maxChan;
     }
-    enemyColor = rgbaToDisplayHex(eSumR / chromaticEnemy.length, eSumG / chromaticEnemy.length, eSumB / chromaticEnemy.length);
+    enemyColor = rgbaToDisplayHex(
+      eSumR / chromaticEnemy.length,
+      eSumG / chromaticEnemy.length,
+      eSumB / chromaticEnemy.length,
+    );
   } else {
     // Invert masterColor hue (+180°)
     const masterRgb = hexToRgba(masterColor);
@@ -457,23 +483,28 @@ export function inferRecipeFromLegacySession(sessionData: SessionEntry[]): Rvfxp
 export function applyRecipeToParams(params: ColorParam[], recipe: RvfxpRecipe): ColorParam[] {
   if (!params || params.length === 0 || !recipe) return params;
 
-  const masterRgb = hexToRgba(recipe.masterColor || '#ffffff');
+  const masterRgb = hexToRgba(recipe.masterColor || "#ffffff");
   const enemyRgb = recipe.enemyColor ? hexToRgba(recipe.enemyColor) : null;
-  const jitter = typeof recipe.proceduralJitter === 'number' ? recipe.proceduralJitter : 0.35;
-  const brightness = typeof recipe.brightnessMultiplier === 'number' ? recipe.brightnessMultiplier : 1.0;
-  const opacity = typeof recipe.opacityValue === 'number' ? recipe.opacityValue : 1.0;
+  const jitter = typeof recipe.proceduralJitter === "number" ? recipe.proceduralJitter : 0.35;
+  const brightness =
+    typeof recipe.brightnessMultiplier === "number" ? recipe.brightnessMultiplier : 1.0;
+  const opacity = typeof recipe.opacityValue === "number" ? recipe.opacityValue : 1.0;
 
   // Pre-generate procedural colors if in procedural mode
-  const proceduralColors = recipe.mode === 'procedural' && recipe.shufflePalette && recipe.shufflePalette.length > 0
-    ? generateProceduralColors(recipe.shufflePalette, params.length, jitter)
-    : [];
+  const proceduralColors =
+    recipe.mode === "procedural" && recipe.shufflePalette && recipe.shufflePalette.length > 0
+      ? generateProceduralColors(recipe.shufflePalette, params.length, jitter)
+      : [];
 
-  const palette = recipe.shufflePalette && recipe.shufflePalette.length > 0 ? recipe.shufflePalette : [recipe.masterColor || '#ffffff'];
+  const palette =
+    recipe.shufflePalette && recipe.shufflePalette.length > 0
+      ? recipe.shufflePalette
+      : [recipe.masterColor || "#ffffff"];
 
   // Distribute shuffle colors by paramName to keep matching parameters harmonious
   const paramNameToColor: Record<string, string> = {};
-  if (recipe.mode === 'shuffle') {
-    const uniqueParamNames = [...new Set(params.map(p => p.paramName))];
+  if (recipe.mode === "shuffle") {
+    const uniqueParamNames = [...new Set(params.map((p) => p.paramName))];
     uniqueParamNames.forEach((name, idx) => {
       paramNameToColor[name] = palette[idx % palette.length];
     });
@@ -486,9 +517,9 @@ export function applyRecipeToParams(params: ColorParam[], recipe: RvfxpRecipe): 
     let targetRgb = masterRgb;
     if (isEnemy && enemyRgb) {
       targetRgb = enemyRgb;
-    } else if (!isEnemy && recipe.mode === 'shuffle' && paramNameToColor[param.paramName]) {
+    } else if (!isEnemy && recipe.mode === "shuffle" && paramNameToColor[param.paramName]) {
       targetRgb = hexToRgba(paramNameToColor[param.paramName]);
-    } else if (!isEnemy && recipe.mode === 'procedural' && proceduralColors[i]) {
+    } else if (!isEnemy && recipe.mode === "procedural" && proceduralColors[i]) {
       targetRgb = hexToRgba(proceduralColors[i]);
     }
 
@@ -524,4 +555,3 @@ export function applyRecipeToParams(params: ColorParam[], recipe: RvfxpRecipe): 
 
   return params;
 }
-

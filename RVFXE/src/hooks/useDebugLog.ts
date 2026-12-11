@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback } from "react";
 
 export interface DebugLogAPI {
   logs: string[];
@@ -15,8 +15,8 @@ export function useDebugLog(): DebugLogAPI {
   const addLog = useCallback((message: string) => {
     const timestamp = new Date().toLocaleTimeString();
     const entry = `[${timestamp}] ${message}`;
-    console.debug('[DebugLog]', message);
-    setLogs(prev => [...prev, entry]);
+    console.debug("[DebugLog]", message);
+    setLogs((prev) => [...prev, entry]);
   }, []);
 
   const clearLogs = useCallback(() => {

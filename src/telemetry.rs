@@ -38,7 +38,7 @@ pub struct TelemetrySnapshot {
 #[cfg(windows)]
 mod win32 {
     #[repr(C)]
-    #[allow(non_snake_case)]
+    #[allow(non_snake_case, clippy::upper_case_acronyms)]
     pub struct MEMORYSTATUSEX {
         pub dwLength: u32,
         pub dwMemoryLoad: u32,
@@ -67,7 +67,7 @@ mod win32 {
     }
 
     #[repr(C)]
-    #[allow(non_snake_case)]
+    #[allow(non_snake_case, clippy::upper_case_acronyms)]
     #[derive(Default, Copy, Clone)]
     pub struct FILETIME {
         pub dwLowDateTime: u32,
@@ -75,12 +75,12 @@ mod win32 {
     }
 
     impl FILETIME {
-        pub fn to_u64(&self) -> u64 {
+        pub fn to_u64(self) -> u64 {
             ((self.dwHighDateTime as u64) << 32) | (self.dwLowDateTime as u64)
         }
     }
 
-    extern "system" {
+    unsafe extern "system" {
         pub fn GlobalMemoryStatusEx(lpBuffer: *mut MEMORYSTATUSEX) -> i32;
         pub fn GetCurrentProcess() -> isize;
         pub fn K32GetProcessMemoryInfo(
@@ -182,8 +182,8 @@ pub fn start_telemetry_monitor() {
                 let snap = sample_telemetry();
 
                 // High Memory Pressure Alerts (App RAM > 800 MB or System RAM > 85%), rate-limited to once per 60s
-                if snap.app_ram_mb >= 800 || snap.ram_percent >= 85.0 {
-                    if last_pressure_warn.elapsed() >= std::time::Duration::from_secs(60) {
+                if (snap.app_ram_mb >= 800 || snap.ram_percent >= 85.0)
+                    && last_pressure_warn.elapsed() >= std::time::Duration::from_secs(60) {
                         last_pressure_warn = std::time::Instant::now();
                         log_warn(format!(
                             "HIGH MEMORY PRESSURE ALERT: App RAM: {} MB | System RAM: {:.1}/{:.1} GB ({}%) | CPU: {:.0}%",
@@ -194,7 +194,6 @@ pub fn start_telemetry_monitor() {
                             snap.cpu_percent
                         ));
                     }
-                }
             }
         });
 }
@@ -208,7 +207,7 @@ pub fn init_logger() {
 
     let file_opt = OpenOptions::new()
         .create(true)
-        .write(true)
+        
         .append(true)
         .open(&log_file_path)
         .ok();
@@ -357,24 +356,21 @@ pub fn log_with_level(level: &str, msg: impl AsRef<str>) {
     eprintln!("{}", formatted_line);
 
     // Save to in-memory buffer for GUI console
-    if let Some(buf_mutex) = LOG_BUFFER.get() {
-        if let Ok(mut buf) = buf_mutex.lock() {
+    if let Some(buf_mutex) = LOG_BUFFER.get()
+        && let Ok(mut buf) = buf_mutex.lock() {
             if buf.len() >= MAX_IN_MEMORY_LOGS {
                 buf.pop_front();
             }
             buf.push_back(formatted_line.clone());
         }
-    }
 
     // Write to persistent log file on disk and flush immediately
-    if let Some(file_mutex) = LOG_FILE.get() {
-        if let Ok(mut file_opt) = file_mutex.lock() {
-            if let Some(ref mut file) = *file_opt {
+    if let Some(file_mutex) = LOG_FILE.get()
+        && let Ok(mut file_opt) = file_mutex.lock()
+            && let Some(ref mut file) = *file_opt {
                 let _ = writeln!(file, "{}", formatted_line);
                 let _ = file.flush();
             }
-        }
-    }
 }
 
 pub fn log_info(msg: impl AsRef<str>) {
@@ -395,21 +391,19 @@ pub fn log_debug(msg: impl AsRef<str>) {
 
 /// Get recent log entries from the in-memory ring buffer
 pub fn get_recent_logs(limit: Option<usize>) -> Vec<String> {
-    if let Some(buf_mutex) = LOG_BUFFER.get() {
-        if let Ok(buf) = buf_mutex.lock() {
+    if let Some(buf_mutex) = LOG_BUFFER.get()
+        && let Ok(buf) = buf_mutex.lock() {
             let max_count = limit.unwrap_or(MAX_IN_MEMORY_LOGS);
             let skip_count = buf.len().saturating_sub(max_count);
             return buf.iter().skip(skip_count).cloned().collect();
         }
-    }
     Vec::new()
 }
 
 /// Clear in-memory log buffer
 pub fn clear_in_memory_logs() {
-    if let Some(buf_mutex) = LOG_BUFFER.get() {
-        if let Ok(mut buf) = buf_mutex.lock() {
+    if let Some(buf_mutex) = LOG_BUFFER.get()
+        && let Ok(mut buf) = buf_mutex.lock() {
             buf.clear();
         }
-    }
 }

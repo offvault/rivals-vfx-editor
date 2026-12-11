@@ -14,9 +14,9 @@ export function setNestedValue(obj: any, path: (string | number)[], value: unkno
  * Extract just the filename from a path string (handles both / and \\).
  */
 export function getFileName(path: string): string {
-  if (!path) return '';
-  const normalized = path.replace(/\\/g, '/');
-  const parts = normalized.split('/');
+  if (!path) return "";
+  const normalized = path.replace(/\\/g, "/");
+  const parts = normalized.split("/");
   return parts[parts.length - 1];
 }
 
@@ -24,11 +24,11 @@ export function getFileName(path: string): string {
  * Normalize a file path for comparison: forward slashes, strip .json/.uasset, lowercase.
  */
 export function normalizePath(path: string): string {
-  if (!path) return '';
+  if (!path) return "";
   return path
-    .replace(/\\/g, '/')
-    .replace(/\.json$/i, '')
-    .replace(/\.uasset$/i, '')
+    .replace(/\\/g, "/")
+    .replace(/\.json$/i, "")
+    .replace(/\.uasset$/i, "")
     .toLowerCase();
 }
 
@@ -46,8 +46,8 @@ export function pathsMatchSuffix(path1: string, path2: string): boolean {
  * without prepending extra Characters/ directories or mangling Common/UI/Environment paths.
  */
 export function getPakReadyRelativePath(filePath: string, modFolderName: string): string {
-  const cleanMod = modFolderName.replace(/[\\/]/g, '_').trim();
-  const normalized = filePath.replace(/\\/g, '/');
+  const cleanMod = modFolderName.replace(/[\\/]/g, "_").trim();
+  const normalized = filePath.replace(/\\/g, "/");
 
   // 1. Direct Content match (e.g. Marvel/Content/..., /Game/Content/...)
   const contentMatch = normalized.match(/(?:Marvel\/Content\/|Content\/)(.+)$/i);
@@ -63,31 +63,53 @@ export function getPakReadyRelativePath(filePath: string, modFolderName: string)
     }
   } else {
     // 3. Anchored on Characters, Common, Environment, VFX, UI, or PostProcess
-    const anchorMatch = normalized.match(/(?:Marvel[\\/])?(?:VFX[\\/]|Materials[\\/])?(?:Characters|Common|Environment|VFX|UI|PostProcess)[\\/].*$/i);
+    const anchorMatch = normalized.match(
+      /(?:Marvel[\\/])?(?:VFX[\\/]|Materials[\\/])?(?:Characters|Common|Environment|VFX|UI|PostProcess)[\\/].*$/i,
+    );
     if (anchorMatch) {
-      let matched = anchorMatch[0].replace(/\\/g, '/');
-      if (matched.startsWith('Characters/')) {
+      let matched = anchorMatch[0].replace(/\\/g, "/");
+      if (matched.startsWith("Characters/")) {
         matched = `Marvel/VFX/Materials/${matched}`;
-      } else if (matched.startsWith('Common/')) {
-        matched = `Marvel/VFX/Materials/Common/${matched.slice('Common/'.length)}`;
-      } else if (matched.startsWith('VFX/') || matched.startsWith('UI/') || matched.startsWith('Environment/') || matched.startsWith('PostProcess/')) {
+      } else if (matched.startsWith("Common/")) {
+        matched = `Marvel/VFX/Materials/Common/${matched.slice("Common/".length)}`;
+      } else if (
+        matched.startsWith("VFX/") ||
+        matched.startsWith("UI/") ||
+        matched.startsWith("Environment/") ||
+        matched.startsWith("PostProcess/")
+      ) {
         matched = `Marvel/${matched}`;
       }
       subPath = matched;
     } else {
-      subPath = normalized.replace(/^.*?(?:Characters|Common|Environment|VFX|UI)[\\/]/i, (match) => match.trim());
+      subPath = normalized.replace(/^.*?(?:Characters|Common|Environment|VFX|UI)[\\/]/i, (match) =>
+        match.trim(),
+      );
     }
   }
 
   // Ensure clean format
-  subPath = subPath.replace(/^\/+/, '').replace(/\.json$/i, '.uasset');
-  if (!subPath.toLowerCase().startsWith('marvel/')) {
+  subPath = subPath.replace(/^\/+/, "").replace(/\.json$/i, ".uasset");
+  if (!subPath.toLowerCase().startsWith("marvel/")) {
     subPath = `Marvel/${subPath}`;
   }
   return `${cleanMod}/Marvel/Content/${subPath}`;
 }
 
-const PRESERVED_ACRONYMS = new Set(['RGB', 'BR', 'PRP', 'VFX', 'KO', 'FX', 'UI', 'HUD', 'DX', 'HD', 'MVP', 'FPS']);
+const PRESERVED_ACRONYMS = new Set([
+  "RGB",
+  "BR",
+  "PRP",
+  "VFX",
+  "KO",
+  "FX",
+  "UI",
+  "HUD",
+  "DX",
+  "HD",
+  "MVP",
+  "FPS",
+]);
 
 /**
  * Convert raw hero name strings (e.g. "THE HOOD", "IRON FIST", "GORR THE GOD BUTCHER")
@@ -95,30 +117,33 @@ const PRESERVED_ACRONYMS = new Set(['RGB', 'BR', 'PRP', 'VFX', 'KO', 'FX', 'UI',
  * Preserves recognized uppercase acronyms (e.g. RGB, BR, PRP, VFX).
  */
 export function toPascalCaseHeroName(rawName: string): string {
-  if (!rawName) return 'Hero';
+  if (!rawName) return "Hero";
   const words = rawName
-    .replace(/[^\w\s-]/g, '')
+    .replace(/[^\w\s-]/g, "")
     .split(/[\s_-]+/)
     .filter(Boolean);
-  if (words.length === 0) return 'Hero';
+  if (words.length === 0) return "Hero";
   return words
-    .map(w => {
+    .map((w) => {
       const upper = w.toUpperCase();
       if (PRESERVED_ACRONYMS.has(upper)) {
         return upper;
       }
       return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase();
     })
-    .join('');
+    .join("");
 }
 
 /**
  * Safely format or normalize a slot's custom label without mangling user-defined mixed casing
  * or crushing acronyms like RGB, BR, PRP, VFX into TitleCase.
  */
-export function formatCustomLabel(label: string | undefined | null, heroNameFallback?: string): string {
+export function formatCustomLabel(
+  label: string | undefined | null,
+  heroNameFallback?: string,
+): string {
   if (!label || !label.trim()) {
-    return `${toPascalCaseHeroName(heroNameFallback || 'Hero')}_VFX`;
+    return `${toPascalCaseHeroName(heroNameFallback || "Hero")}_VFX`;
   }
 
   const trimmed = label.trim();
@@ -127,7 +152,7 @@ export function formatCustomLabel(label: string | undefined | null, heroNameFall
   // preserve their exact casing!
   const hasLower = /[a-z]/.test(trimmed);
   const hasUpper = /[A-Z]/.test(trimmed);
-  if (hasLower && hasUpper && !trimmed.includes('_')) {
+  if (hasLower && hasUpper && !trimmed.includes("_")) {
     return trimmed;
   }
 
@@ -139,10 +164,10 @@ export function formatCustomLabel(label: string | undefined | null, heroNameFall
   // If legacy screaming ALL_CAPS (e.g. "THE_HOOD_BRVFX" or "IRON_FIST_REDVFX"):
   // Split tokens by underscore or hyphen
   const tokens = trimmed.split(/[\s_-]+/).filter(Boolean);
-  const formattedTokens = tokens.map(t => {
+  const formattedTokens = tokens.map((t) => {
     const upper = t.toUpperCase();
     // Check if token ends with VFX (e.g. "BRVFX" -> "BR_VFX", "REDVFX" -> "Red_VFX")
-    if (upper.endsWith('VFX') && upper.length > 3) {
+    if (upper.endsWith("VFX") && upper.length > 3) {
       const prefix = upper.slice(0, -3);
       const formattedPrefix = PRESERVED_ACRONYMS.has(prefix)
         ? prefix
@@ -155,6 +180,5 @@ export function formatCustomLabel(label: string | undefined | null, heroNameFall
     return t.charAt(0).toUpperCase() + t.slice(1).toLowerCase();
   });
 
-  return formattedTokens.join('_').replace(/_+/g, '_');
+  return formattedTokens.join("_").replace(/_+/g, "_");
 }
-

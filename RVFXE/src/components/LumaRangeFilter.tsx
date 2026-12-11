@@ -1,6 +1,6 @@
-import { useState, useRef, useCallback, useMemo } from 'react';
-import type { ColorParam } from '@/types';
-import { rgbToHsl } from '@/utils/color';
+import { useState, useRef, useCallback, useMemo } from "react";
+import type { ColorParam } from "@/types";
+import { rgbToHsl } from "@/utils/color";
 
 interface LumaRangeFilterProps {
   colorParams: ColorParam[];
@@ -8,12 +8,16 @@ interface LumaRangeFilterProps {
   onLumaRangeChange: (range: [number, number]) => void;
 }
 
-export function LumaRangeFilter({ colorParams, lumaRange, onLumaRangeChange }: LumaRangeFilterProps) {
+export function LumaRangeFilter({
+  colorParams,
+  lumaRange,
+  onLumaRangeChange,
+}: LumaRangeFilterProps) {
   const trackRef = useRef<HTMLDivElement>(null);
-  const [dragging, setDragging] = useState<'min' | 'max' | null>(null);
+  const [dragging, setDragging] = useState<"min" | "max" | null>(null);
 
   const lumaStops = useMemo(() => {
-    const counts = new Array(50).fill(0);
+    const counts = Array.from({ length: 50 }, () => 0);
     for (const p of colorParams) {
       const [_, __, l] = rgbToHsl(p.rgba.R, p.rgba.G, p.rgba.B);
       const bucket = Math.min(Math.floor(l * 50), 49);
@@ -31,21 +35,27 @@ export function LumaRangeFilter({ colorParams, lumaRange, onLumaRangeChange }: L
     return Math.round(ratio * 100);
   }, []);
 
-  const handlePointerDown = useCallback((pin: 'min' | 'max') => (e: React.PointerEvent) => {
-    e.preventDefault();
-    (e.target as HTMLElement).setPointerCapture(e.pointerId);
-    setDragging(pin);
-  }, []);
+  const handlePointerDown = useCallback(
+    (pin: "min" | "max") => (e: React.PointerEvent) => {
+      e.preventDefault();
+      (e.target as HTMLElement).setPointerCapture(e.pointerId);
+      setDragging(pin);
+    },
+    [],
+  );
 
-  const handlePointerMove = useCallback((e: React.PointerEvent) => {
-    if (!dragging) return;
-    const luma = getLumaFromX(e.clientX);
-    if (dragging === 'min') {
-      onLumaRangeChange([Math.min(luma, lumaRange[1]), lumaRange[1]]);
-    } else {
-      onLumaRangeChange([lumaRange[0], Math.max(luma, lumaRange[0])]);
-    }
-  }, [dragging, lumaRange, getLumaFromX, onLumaRangeChange]);
+  const handlePointerMove = useCallback(
+    (e: React.PointerEvent) => {
+      if (!dragging) return;
+      const luma = getLumaFromX(e.clientX);
+      if (dragging === "min") {
+        onLumaRangeChange([Math.min(luma, lumaRange[1]), lumaRange[1]]);
+      } else {
+        onLumaRangeChange([lumaRange[0], Math.max(luma, lumaRange[0])]);
+      }
+    },
+    [dragging, lumaRange, getLumaFromX, onLumaRangeChange],
+  );
 
   const handlePointerUp = useCallback(() => {
     setDragging(null);
@@ -69,9 +79,9 @@ export function LumaRangeFilter({ colorParams, lumaRange, onLumaRangeChange }: L
   return (
     <div className="w-full select-none">
       <div className="flex items-center justify-between mb-1">
-        <span className="text-xs font-medium" style={{ color: 'var(--text-4)' }}>
+        <span className="text-xs font-medium" style={{ color: "var(--text-4)" }}>
           Luma Range: {lumaRange[0]}% – {lumaRange[1]}%
-          <span className="ml-2" style={{ color: 'var(--text-3)' }}>
+          <span className="ml-2" style={{ color: "var(--text-3)" }}>
             ({filteredCount}/{colorParams.length} values)
           </span>
         </span>
@@ -79,7 +89,7 @@ export function LumaRangeFilter({ colorParams, lumaRange, onLumaRangeChange }: L
           <button
             onClick={() => onLumaRangeChange([0, 100])}
             className="text-xs px-1"
-            style={{ color: 'var(--accent-main)' }}
+            style={{ color: "var(--accent-main)" }}
           >
             Reset
           </button>
@@ -87,7 +97,7 @@ export function LumaRangeFilter({ colorParams, lumaRange, onLumaRangeChange }: L
       </div>
 
       {/* Histogram */}
-      <div className="flex items-end gap-px w-full" style={{ height: '24px' }}>
+      <div className="flex items-end gap-px w-full" style={{ height: "24px" }}>
         {lumaStops.map((count, i) => {
           const lumaVal = (i / 50) * 100;
           const height = count > 0 ? Math.max(15, (count / maxCount) * 100) : 0;
@@ -111,7 +121,7 @@ export function LumaRangeFilter({ colorParams, lumaRange, onLumaRangeChange }: L
       <div
         ref={trackRef}
         className="relative w-full"
-        style={{ height: '20px' }}
+        style={{ height: "20px" }}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
       >
@@ -119,50 +129,50 @@ export function LumaRangeFilter({ colorParams, lumaRange, onLumaRangeChange }: L
         <div
           className="absolute inset-x-0 top-0 rounded-sm"
           style={{
-            height: '8px',
-            background: 'linear-gradient(to right, #000000, #ffffff)',
+            height: "8px",
+            background: "linear-gradient(to right, #000000, #ffffff)",
           }}
         />
         {/* Dim overlay left */}
         <div
           className="absolute top-0 left-0 rounded-sm"
-          style={{ height: '8px', width: `${minPct}%`, backgroundColor: 'rgba(0,0,0,0.7)' }}
+          style={{ height: "8px", width: `${minPct}%`, backgroundColor: "rgba(0,0,0,0.7)" }}
         />
         {/* Dim overlay right */}
         <div
           className="absolute top-0 right-0 rounded-sm"
-          style={{ height: '8px', width: `${100 - maxPct}%`, backgroundColor: 'rgba(0,0,0,0.7)' }}
+          style={{ height: "8px", width: `${100 - maxPct}%`, backgroundColor: "rgba(0,0,0,0.7)" }}
         />
         {/* Min pin */}
         <div
-          onPointerDown={handlePointerDown('min')}
+          onPointerDown={handlePointerDown("min")}
           className="absolute cursor-ew-resize"
           style={{
             left: `${minPct}%`,
-            top: '6px',
-            bottom: '6px',
+            top: "6px",
+            bottom: "6px",
             width: 0,
             height: 0,
-            transform: 'translateX(-50%)',
-            borderLeft: '6px solid transparent',
-            borderRight: '6px solid transparent',
-            borderBottom: '10px solid var(--text-1)',
+            transform: "translateX(-50%)",
+            borderLeft: "6px solid transparent",
+            borderRight: "6px solid transparent",
+            borderBottom: "10px solid var(--text-1)",
           }}
         />
         {/* Max pin */}
         <div
-          onPointerDown={handlePointerDown('max')}
+          onPointerDown={handlePointerDown("max")}
           className="absolute cursor-ew-resize"
           style={{
             left: `${maxPct}%`,
-            top: '6px',
-            bottom: '6px',
+            top: "6px",
+            bottom: "6px",
             width: 0,
             height: 0,
-            transform: 'translateX(-50%)',
-            borderLeft: '6px solid transparent',
-            borderRight: '6px solid transparent',
-            borderBottom: '10px solid var(--text-1)',
+            transform: "translateX(-50%)",
+            borderLeft: "6px solid transparent",
+            borderRight: "6px solid transparent",
+            borderBottom: "10px solid var(--text-1)",
           }}
         />
       </div>

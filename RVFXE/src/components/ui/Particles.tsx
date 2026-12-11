@@ -1,10 +1,10 @@
-import { useMemo } from 'react';
+import { useMemo, type ReactElement } from "react";
 
 const NUM_PARTICLES = 200;
 
 export function Particles() {
   const particles = useMemo(() => {
-    const arr: JSX.Element[] = [];
+    const arr: ReactElement[] = [];
     for (let i = 0; i < NUM_PARTICLES; i++) {
       const size = Math.random() * 2.5 + 0.5;
       const duration = 5 + Math.random() * 10;

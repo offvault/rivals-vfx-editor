@@ -15,12 +15,14 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::Mutex as TokioMutex;
 use base64::{Engine as _, engine::general_purpose};
-use reqwest;
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+pub mod cache_store;
+pub mod fast_pipeline;
 pub mod telemetry;
+pub mod worker;
 
 // ============================================================================
 // STATE & TYPES
@@ -216,6 +218,7 @@ pub struct AppState {
     pub settings: Mutex<AppSettings>,
     pub cache_index: Mutex<CacheIndex>,
     pub tool_process: TokioMutex<Option<UAssetToolProcess>>,
+    pub worker: TokioMutex<Option<worker::WorkerProcess>>,
 }
 
 // ============================================================================
@@ -247,7 +250,7 @@ fn instant_wipe_dir(dir: &Path) -> Result<(), String> {
                 use std::os::windows::process::CommandExt;
                 const CREATE_NO_WINDOW: u32 = 0x08000000;
                 let _ = std::process::Command::new("cmd")
-                    .args(&["/c", "rd", "/s", "/q"])
+                    .args(["/c", "rd", "/s", "/q"])
                     .arg(&target_to_delete)
                     .creation_flags(CREATE_NO_WINDOW)
                     .status();
@@ -323,12 +326,11 @@ fn load_settings() -> AppSettings {
 fn save_settings(settings: &AppSettings) -> Result<(), String> {
     let path = get_settings_path();
     eprintln!("[DEBUG] Saving settings to: {:?}", path);
-    if let Some(parent) = path.parent() {
-        if let Err(e) = fs::create_dir_all(parent) {
+    if let Some(parent) = path.parent()
+        && let Err(e) = fs::create_dir_all(parent) {
             eprintln!("[DEBUG] Failed to create settings dir: {}", e);
             return Err(e.to_string());
         }
-    }
     match serde_json::to_string_pretty(settings) {
         Ok(json) => {
             if let Err(e) = fs::write(&path, json) {
@@ -384,89 +386,7 @@ fn compute_file_hash(path: &Path) -> Result<String, String> {
 }
 
 fn get_uasset_tool_path(app: &AppHandle) -> PathBuf {
-    // In development, use UAssetTool from UAssetToolRivals submodule
-    // In production, use the bundled resource
-    let cwd = std::env::current_dir().unwrap_or_default();
-    eprintln!("[DEBUG] Current working directory: {:?}", cwd);
-
-    let dev_path = cwd
-        .join("UAssetToolRivals")
-        .join("src")
-        .join("UAssetTool")
-        .join("bin")
-        .join("Debug")
-        .join("net8.0")
-        .join("win-x64")
-        .join("UAssetTool.exe");
-
-    eprintln!(
-        "[DEBUG] Checking dev path: {:?} exists={}",
-        dev_path,
-        dev_path.exists()
-    );
-
-    if dev_path.exists() {
-        return dev_path;
-    }
-
-    // Try release build
-    let release_path = cwd
-        .join("UAssetToolRivals")
-        .join("src")
-        .join("UAssetTool")
-        .join("bin")
-        .join("Release")
-        .join("net8.0")
-        .join("win-x64")
-        .join("publish")
-        .join("UAssetTool.exe");
-
-    eprintln!(
-        "[DEBUG] Checking release path: {:?} exists={}",
-        release_path,
-        release_path.exists()
-    );
-
-    if release_path.exists() {
-        return release_path;
-    }
-
-    // Try tools folder next to executable (for organized distributions)
-    if let Ok(exe_path) = std::env::current_exe() {
-        if let Some(exe_dir) = exe_path.parent() {
-            let dist_path = exe_dir.join("tools").join("UAssetTool.exe");
-            eprintln!(
-                "[DEBUG] Checking dist path (tools): {:?} exists={}",
-                dist_path,
-                dist_path.exists()
-            );
-            if dist_path.exists() {
-                return dist_path;
-            }
-
-            // Also check directly next to exe (cargo-dist flattens includes)
-            let flat_path = exe_dir.join("UAssetTool.exe");
-            eprintln!(
-                "[DEBUG] Checking dist path (flat): {:?} exists={}",
-                flat_path,
-                flat_path.exists()
-            );
-            if flat_path.exists() {
-                return flat_path;
-            }
-        }
-    }
-
-    // Bundled resource path (in tools subfolder) - for Tauri builds
-    let bundled_path = app
-        .path()
-        .resource_dir()
-        .unwrap_or_default()
-        .join("tools")
-        .join("UAssetTool.exe");
-
-    eprintln!("[DEBUG] Falling back to bundled path: {:?}", bundled_path);
-    bundled_path
+    worker::resolve_worker_path(app)
 }
 
 // ============================================================================
@@ -717,11 +637,15 @@ fn get_cache_info() -> CacheInfo {
     if cache_dir.exists() {
         let _ = visit_dirs(&cache_dir, &mut file_count, &mut total_size);
     }
+    let v2_heroes = cache_store::scope_stats("heroes");
+    let v2_manual = cache_store::scope_stats("manual");
+    file_count += v2_heroes.file_count + v2_manual.file_count;
+    total_size += v2_heroes.total_size_bytes + v2_manual.total_size_bytes;
 
     CacheInfo {
         file_count,
         total_size_bytes: total_size,
-        cache_dir: cache_dir.to_string_lossy().to_string(),
+        cache_dir: cache_store::cache_v2_root().to_string_lossy().to_string(),
     }
 }
 
@@ -729,6 +653,8 @@ fn get_cache_info() -> CacheInfo {
 fn clear_cache(state: State<AppState>) -> Result<(), String> {
     let cache_dir = get_cache_dir();
     instant_wipe_dir(&cache_dir)?;
+    let _ = cache_store::clear_scope_dir("heroes");
+    let _ = cache_store::clear_scope_dir("manual");
 
     let mut cache_index = state.cache_index.lock().unwrap();
     cache_index.entries.clear();
@@ -803,11 +729,17 @@ fn get_vfx_cache_info() -> CacheInfo {
     if vfx_dir.exists() {
         let _ = visit_dirs(&vfx_dir, &mut file_count, &mut total_size);
     }
+    let v2_heroes = cache_store::scope_stats("heroes");
+    file_count += v2_heroes.file_count;
+    total_size += v2_heroes.total_size_bytes;
 
     CacheInfo {
         file_count,
         total_size_bytes: total_size,
-        cache_dir: vfx_dir.to_string_lossy().to_string(),
+        cache_dir: cache_store::cache_v2_root()
+            .join("heroes")
+            .to_string_lossy()
+            .to_string(),
     }
 }
 
@@ -830,7 +762,8 @@ fn clear_hero_browser_cache() -> Result<(), String> {
 #[tauri::command]
 fn clear_vfx_cache() -> Result<(), String> {
     let vfx_dir = get_hero_cache_dir().join("vfx");
-    instant_wipe_dir(&vfx_dir)?;
+    let _ = instant_wipe_dir(&vfx_dir);
+    let _ = cache_store::clear_scope_dir("heroes");
     Ok(())
 }
 
@@ -889,8 +822,8 @@ async fn convert_uasset_to_json(
 
     {
         let cache_index = state.cache_index.lock().unwrap();
-        if let Some(entry) = cache_index.entries.get(&uasset_path) {
-            if entry.hash == file_hash && Path::new(&entry.json_path).exists() {
+        if let Some(entry) = cache_index.entries.get(&uasset_path)
+            && entry.hash == file_hash && Path::new(&entry.json_path).exists() {
                 return Ok(ConversionResult {
                     success: true,
                     json_path: Some(entry.json_path.clone()),
@@ -898,7 +831,6 @@ async fn convert_uasset_to_json(
                     error: None,
                 });
             }
-        }
     }
 
     let usmap_path = {
@@ -1131,9 +1063,9 @@ async fn batch_convert_uassets_to_json(
             };
 
             // Check cache
-            if let Some(hash) = file_hash.clone() {
-                if let Some(entry) = cache_index.entries.get(uasset_path) {
-                    if entry.hash == hash && Path::new(&entry.json_path).exists() {
+            if let Some(hash) = file_hash.clone()
+                && let Some(entry) = cache_index.entries.get(uasset_path)
+                    && entry.hash == hash && Path::new(&entry.json_path).exists() {
                         results.push(SingleConversionResult {
                             success: true,
                             file_name: file_name.clone(),
@@ -1158,8 +1090,6 @@ async fn batch_convert_uassets_to_json(
                         );
                         continue;
                     }
-                }
-            }
 
             eprintln!(
                 "[DEBUG] Queue batch conversion: input={} -> output={}",
@@ -1203,7 +1133,7 @@ async fn batch_convert_uassets_to_json(
     }
 
     // Split work into chunks and spawn workers
-    let chunk_size = (pending.len() + worker_count - 1) / worker_count;
+    let chunk_size = pending.len().div_ceil(worker_count);
     let progress_counter = Arc::new(AtomicUsize::new(results.len()));
     let mut handles = Vec::new();
 
@@ -1444,8 +1374,8 @@ async fn batch_convert_jsons_to_uassets(
         let staged_rel_json = Path::new(output_name).with_extension("json");
         let staged_json_path = stage_root.join(&staged_rel_json);
 
-        if let Some(parent) = staged_json_path.parent() {
-            if let Err(e) = fs::create_dir_all(parent) {
+        if let Some(parent) = staged_json_path.parent()
+            && let Err(e) = fs::create_dir_all(parent) {
                 let err = format!(
                     "Failed to create staging directory {}: {}",
                     parent.to_string_lossy(),
@@ -1461,7 +1391,6 @@ async fn batch_convert_jsons_to_uassets(
                 });
                 continue;
             }
-        }
 
         // Inputs are throwaway edit files beside the cache, so move rather than copy.
         let staged = fs::rename(json_path, &staged_json_path).or_else(|_| {
@@ -1743,42 +1672,15 @@ fn collect_locres_candidates(
     }
 }
 
-/// Spawn UAssetTool as a CLI process (not interactive mode) for extract_iostore_legacy.
-/// Returns (stdout, stderr) output.
-async fn run_uasset_tool_cli(
+/// Send an action through the crash-isolated persistent worker (zero cold CLI spawns).
+async fn run_worker_action(
+    state: &State<'_, AppState>,
     tool_path: &Path,
-    args: &[&str],
-) -> Result<(String, String), String> {
-    eprintln!("[DEBUG] Running UAssetTool CLI: {:?} {:?}", tool_path, args);
-
-    let mut cmd = tokio::process::Command::new(tool_path);
-    cmd.args(args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(target_os = "windows")]
-    {
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    let output = cmd
-        .output()
-        .await
-        .map_err(|e| format!("Failed to run UAssetTool CLI: {}", e))?;
-
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-
-    eprintln!(
-        "[DEBUG] UAssetTool CLI exit={}, stdout_len={}, stderr_len={}",
-        output.status,
-        stdout.len(),
-        stderr.len()
-    );
-    if !stderr.is_empty() {
-        eprintln!("[DEBUG] UAssetTool CLI stderr: {}", &stderr[..stderr.len().min(500)]);
-    }
-
-    Ok((stdout, stderr))
+    request: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let mut guard = state.worker.lock().await;
+    let resp = worker::send_request_with_retry(&mut guard, tool_path, &request).await?;
+    Ok(resp)
 }
 
 /// Load locres data for hero display name resolution.
@@ -1798,8 +1700,8 @@ async fn load_locres_data(
     // Check cache
     if locres_cache_path.exists() {
         eprintln!("[DEBUG] Loading locres data from cache: {:?}", locres_cache_path);
-        if let Ok(cached) = fs::read_to_string(&locres_cache_path) {
-            if let Ok(data) = serde_json::from_str::<serde_json::Value>(&cached) {
+        if let Ok(cached) = fs::read_to_string(&locres_cache_path)
+            && let Ok(data) = serde_json::from_str::<serde_json::Value>(&cached) {
                 let namespace_count = data.as_object().map(|o| o.len()).unwrap_or(0);
                 eprintln!("[DEBUG] Loaded locres cache with {} namespaces", namespace_count);
                 if namespace_count > 0 {
@@ -1807,7 +1709,6 @@ async fn load_locres_data(
                 }
                 eprintln!("[DEBUG] Ignoring empty locres cache and rebuilding it");
             }
-        }
     }
 
     // Find pakchunkLocres-Windows.pak in the paks directory
@@ -1829,15 +1730,19 @@ async fn load_locres_data(
     }
     fs::create_dir_all(&locres_extract_dir).map_err(|e| e.to_string())?;
 
-    // Extract all files from the locres pak (it only contains localization files, so no filter needed)
-    let (stdout, stderr) = run_uasset_tool_cli(
-        &tool_path,
-        &[
-            "extract_pak",
-            &locres_pak.to_string_lossy(),
-            &locres_extract_dir.to_string_lossy(),
-        ],
-    ).await?;
+    // Extract all files from the locres pak via persistent warm worker
+    let resp = run_worker_action(
+        state,
+        tool_path,
+        serde_json::json!({
+            "action": "extract_pak_all",
+            "file_path": locres_pak.to_string_lossy(),
+            "output_path": locres_extract_dir.to_string_lossy(),
+        }),
+    )
+    .await?;
+    let stdout = resp.get("message").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let stderr = String::new();
 
     eprintln!("[DEBUG] extract_pak stdout: {}", &stdout[..stdout.len().min(500)]);
     if !stderr.is_empty() {
@@ -2010,15 +1915,7 @@ fn extract_namespace_from_table_id(table_id: &str) -> Option<String> {
     // TableId format: /Path/To/Asset.AssetName
     // The part after the last dot is the asset name, which is the locres namespace
     let after_dot = table_id.rsplit('.').next()?;
-    // Also try the part after the last slash (before the dot)
-    let after_slash = table_id.rsplit('/').next()?;
-    let asset_name = after_slash.rsplit('.').next()?;
-    // Return the more specific one (after dot, which is the object name)
-    let namespace = if after_dot == asset_name {
-        after_dot.to_string()
-    } else {
-        after_dot.to_string()
-    };
+    let namespace = after_dot.to_string();
     if namespace.is_empty() { None } else { Some(namespace) }
 }
 
@@ -2034,11 +1931,10 @@ fn lookup_locres(locres_data: &serde_json::Value, namespace: Option<&str>, key: 
 fn lookup_locres_any_namespace(locres_data: &serde_json::Value, key: &str) -> Option<String> {
     let ns_map = locres_data.as_object()?;
     for (_ns_name, entries) in ns_map {
-        if let Some(value) = entries.get(key).and_then(|v| v.as_str()) {
-            if !value.is_empty() {
+        if let Some(value) = entries.get(key).and_then(|v| v.as_str())
+            && !value.is_empty() {
                 return Some(value.to_string());
             }
-        }
     }
     None
 }
@@ -2060,8 +1956,8 @@ async fn get_hero_roster(
     // Check cache first
     if !force_refresh && roster_cache_path.exists() {
         eprintln!("[DEBUG] Loading hero roster from cache: {:?}", roster_cache_path);
-        if let Ok(cached_json) = fs::read_to_string(&roster_cache_path) {
-            if let Ok(heroes) = serde_json::from_str::<Vec<HeroEntry>>(&cached_json) {
+        if let Ok(cached_json) = fs::read_to_string(&roster_cache_path)
+            && let Ok(heroes) = serde_json::from_str::<Vec<HeroEntry>>(&cached_json) {
                 eprintln!("[DEBUG] Loaded {} heroes from cache", heroes.len());
                 return Ok(HeroRosterResult {
                     heroes,
@@ -2069,7 +1965,6 @@ async fn get_hero_roster(
                     error: None,
                 });
             }
-        }
     }
 
     // Get paks path from settings
@@ -2094,17 +1989,24 @@ async fn get_hero_roster(
     fs::create_dir_all(&hero_table_dir).map_err(|e| e.to_string())?;
 
     eprintln!("[DEBUG] Extracting UIHeroTable from paks: {}", paks_path);
-    let (stdout, stderr) = run_uasset_tool_cli(
+    let extract_action = if worker::is_sota_worker(&tool_path) {
+        "extract_iostore_cached"
+    } else {
+        "extract_iostore_legacy"
+    };
+    let resp = run_worker_action(
+        &state,
         &tool_path,
-        &[
-            "extract_iostore_legacy",
-            &paks_path,
-            &hero_table_dir.to_string_lossy(),
-            "--filter",
-            "UIHeroTable",
-        ],
+        serde_json::json!({
+            "action": extract_action,
+            "game_paks": paks_path,
+            "output_path": hero_table_dir.to_string_lossy(),
+            "filter_patterns": ["UIHeroTable"],
+        }),
     )
     .await?;
+    let stdout = resp.get("message").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let stderr = String::new();
     eprintln!("[DEBUG] extract_iostore_legacy stdout: {}", &stdout[..stdout.len().min(500)]);
 
     // Find the extracted UIHeroTable.uasset (exact match, not e.g. "M2208UIHeroTable.uasset")
@@ -2227,25 +2129,27 @@ async fn batch_extract_hero_icons(
     let batch_extract_dir = cache_dir.join("icon_extract_batch");
     fs::create_dir_all(&batch_extract_dir).map_err(|e| e.to_string())?;
 
-    let filters_txt = cache_dir.join("icon_filters.txt");
-    let mut f_content = String::new();
-    for id in &to_extract {
-        // user specified we only need squarehead (base, no 00 suffix)
-        f_content.push_str(&format!("img_squarehead_{}\n", id));
-    }
-    fs::write(&filters_txt, &f_content).map_err(|e| e.to_string())?;
+    let filter_patterns: Vec<String> = to_extract
+        .iter()
+        .map(|id| format!("img_squarehead_{id}"))
+        .collect();
 
-    eprintln!("[DEBUG] Extracting missing icons for {} heroes via text file...", to_extract.len());
+    eprintln!("[DEBUG] Extracting missing icons for {} heroes via persistent warm worker...", to_extract.len());
 
-    let (_stdout, _stderr) = run_uasset_tool_cli(
+    let extract_action = if worker::is_sota_worker(&tool_path) {
+        "extract_iostore_cached"
+    } else {
+        "extract_iostore_legacy"
+    };
+    let _resp = run_worker_action(
+        &state,
         &tool_path,
-        &[
-            "extract_iostore_legacy",
-            &paks_path,
-            &batch_extract_dir.to_string_lossy(),
-            "--filter",
-            &filters_txt.to_string_lossy(),
-        ],
+        serde_json::json!({
+            "action": extract_action,
+            "game_paks": paks_path,
+            "output_path": batch_extract_dir.to_string_lossy(),
+            "filter_patterns": filter_patterns,
+        }),
     )
     .await?;
 
@@ -2449,35 +2353,28 @@ async fn extract_hero_vfx(
         let paks_path = paks_path.ok_or_else(|| "Game Paks path not set. Please set it in Settings.".to_string())?;
         let tool_path = get_uasset_tool_path(&app);
 
-        let mut cli_args = vec![
-            "extract_iostore_legacy".to_string(),
-            paks_path.clone(),
-            extract_dir.to_string_lossy().to_string(),
-            "--filter".to_string(),
-        ];
-        if is_ko {
-            cli_args.push(format!("Marvel/UI/Blueprints/Battle/Custom/{}", hero_id));
+        let filter_pattern = if is_ko {
+            format!("Marvel/UI/Blueprints/Battle/Custom/{}", hero_id)
         } else {
-            cli_args.push(format!("VFX/Materials/Characters/{}/", hero_id));
-            cli_args.push("--exclude".to_string());
-            cli_args.push("MVP".to_string());
-            cli_args.push("Celebration".to_string());
-            cli_args.push("Lobby".to_string());
-            cli_args.push("ShowFigure".to_string());
-            cli_args.push("Show".to_string());
-            cli_args.push("Emote".to_string());
-            cli_args.push("Gallery".to_string());
-            cli_args.push("Select".to_string());
-            cli_args.push("Pose".to_string());
+            format!("VFX/Materials/Characters/{}/", hero_id)
+        };
+        let extract_action = if worker::is_sota_worker(&tool_path) {
+            "extract_iostore_cached"
+        } else {
+            "extract_iostore_legacy"
+        };
+        let mut req = serde_json::json!({
+            "action": extract_action,
+            "game_paks": paks_path,
+            "output_path": extract_dir.to_string_lossy(),
+            "filter_patterns": [filter_pattern],
+        });
+        if !is_ko && worker::is_sota_worker(&tool_path) {
+            req["exclude_patterns"] = serde_json::json!([
+                "MVP", "Celebration", "Lobby", "ShowFigure", "Show", "Emote", "Gallery", "Select", "Pose"
+            ]);
         }
-
-        let cli_args_refs: Vec<&str> = cli_args.iter().map(|s| s.as_str()).collect();
-
-        let (_stdout, _stderr) = run_uasset_tool_cli(
-            &tool_path,
-            &cli_args_refs,
-        )
-        .await?;
+        let _resp = run_worker_action(&state, &tool_path, req).await?;
     }
 
     // Step 2: Convert all extracted .uasset to JSON (this ensures we always have the original colors)
@@ -2676,7 +2573,7 @@ fn find_file_recursive_exact(dir: &Path, file_name: &str) -> Option<PathBuf> {
 }
 
 /// Recursively find all files matching an extension in a directory.
-fn find_files_recursive(dir: &Path, extension: &str) -> Vec<PathBuf> {
+pub(crate) fn find_files_recursive(dir: &Path, extension: &str) -> Vec<PathBuf> {
     let mut results = Vec::new();
     if !dir.exists() {
         return results;
@@ -2942,12 +2839,11 @@ async fn batch_convert_files(
     let mut matched_jsons: Vec<String> = Vec::new();
 
     for p in all_jsons {
-        if let Some(stem) = p.file_stem() {
-            if let Some(src_uasset) = uasset_stem_map.get(&stem.to_string_lossy().to_lowercase()) {
+        if let Some(stem) = p.file_stem()
+            && let Some(src_uasset) = uasset_stem_map.get(&stem.to_string_lossy().to_lowercase()) {
                 matched_uassets.push(src_uasset.clone());
                 matched_jsons.push(p.to_string_lossy().to_string());
             }
-        }
     }
 
     let _ = app.emit(
@@ -3008,15 +2904,12 @@ async fn fetch_latest_usmap_filename() -> Result<String, String> {
                 continue;
             }
             // Extract build number: "5.3.2-{number}+++"
-            if let Some(after_dash) = name.strip_prefix("5.3.2-") {
-                if let Some(plus_idx) = after_dash.find("+++") {
-                    if let Ok(build_num) = after_dash[..plus_idx].parse::<u64>() {
-                        if best.as_ref().map_or(true, |(b, _)| build_num > *b) {
+            if let Some(after_dash) = name.strip_prefix("5.3.2-")
+                && let Some(plus_idx) = after_dash.find("+++")
+                    && let Ok(build_num) = after_dash[..plus_idx].parse::<u64>()
+                        && best.as_ref().is_none_or(|(b, _)| build_num > *b) {
                             best = Some((build_num, name.to_string()));
                         }
-                    }
-                }
-            }
         }
     }
 
@@ -3029,11 +2922,7 @@ fn parse_usmap_info(filename: &str) -> (Option<String>, Option<String>) {
     // Build number: e.g. "5.3.2-3939753+++" or "5.3.2-3312577+++"
     let build = if let Some(dash_idx) = clean.find('-') {
         let after_dash = &clean[dash_idx + 1..];
-        if let Some(plus_idx) = after_dash.find('+') {
-            Some(after_dash[..plus_idx].to_string())
-        } else {
-            None
-        }
+        after_dash.find('+').map(|plus_idx| after_dash[..plus_idx].to_string())
     } else {
         None
     };
@@ -3041,11 +2930,7 @@ fn parse_usmap_info(filename: &str) -> (Option<String>, Option<String>) {
     // Season: e.g. "+S10.5_" or "+S7.5_" or "Season"
     let season = if let Some(s_idx) = clean.find("+S") {
         let after_s = &clean[s_idx + 1..];
-        if let Some(us_idx) = after_s.find('_') {
-            Some(after_s[..us_idx].to_string())
-        } else {
-            None
-        }
+        after_s.find('_').map(|us_idx| after_s[..us_idx].to_string())
     } else {
         None
     };
@@ -3100,13 +2985,9 @@ async fn check_usmap_status(state: State<'_, AppState>) -> Result<UsmapStatus, S
         .map(parse_usmap_info)
         .unwrap_or((None, None));
 
-    let needs_update = if let (Some(ref remote), Some(ref cur)) = (&latest_build, &current_build) {
+    let needs_update = if let (Some(remote), Some(cur)) = (&latest_build, &current_build) {
         remote != cur
-    } else if latest_remote.is_some() && !installed {
-        true
-    } else {
-        false
-    };
+    } else { latest_remote.is_some() && !installed };
 
     let message = if !installed {
         Some("No .usmap installed".to_string())
@@ -3324,7 +3205,7 @@ fn normalize_package_path(raw: &str) -> Option<String> {
 /// through a direct package-id hash lookup. Anything else (plugin content such
 /// as `Marvel/Plugins/MarvelGAS/Content/...`) has no `/Game/` equivalent, so it
 /// falls back to a substring pattern the extractor matches by scanning packages.
-fn package_filter_for(normalized: &str) -> String {
+pub(crate) fn package_filter_for(normalized: &str) -> String {
     let without_ext = normalized
         .strip_suffix(".uasset")
         .or_else(|| normalized.strip_suffix(".umap"))
@@ -3557,8 +3438,8 @@ async fn list_game_assets(
 
         // Unchanged since it was last read: take its assets from the cache and
         // skip the typing pass, which is all of the cost.
-        if let Some((size, modified_ms)) = identity {
-            if let Some(entry) = cached_containers.get(&container_name) {
+        if let Some((size, modified_ms)) = identity
+            && let Some(entry) = cached_containers.get(&container_name) {
                 if entry.size == size && entry.modified_ms == modified_ms {
                     total_packages += entry.assets.len();
                     for path in &entry.assets {
@@ -3578,7 +3459,6 @@ async fn list_game_assets(
                 }
                 eprintln!("[DEBUG] {} changed on disk, re-indexing", container_name);
             }
-        }
 
         let _ = app.emit(
             "conversion-progress",
@@ -3800,28 +3680,28 @@ async fn extract_manual_assets(
         },
     );
 
-    // A queue can hold hundreds of entries, well past a safe command line, so the
-    // patterns go through a filter file the same way icon extraction does.
-    let filters_txt = get_manual_cache_dir().join("manual_filters.txt");
-    let filter_content: String = asset_paths
+    let filter_patterns: Vec<String> = asset_paths
         .iter()
         .map(|p| package_filter_for(p))
-        .collect::<Vec<_>>()
-        .join("\n");
-    fs::write(&filters_txt, &filter_content)
-        .map_err(|e| format!("Failed to write filter file: {}", e))?;
-
-    let (stdout, stderr) = run_uasset_tool_cli(
+        .collect();
+    let extract_action = if worker::is_sota_worker(&tool_path) {
+        "extract_iostore_cached"
+    } else {
+        "extract_iostore_legacy"
+    };
+    let resp = run_worker_action(
+        &state,
         &tool_path,
-        &[
-            "extract_iostore_legacy",
-            &paks_path,
-            &extract_dir.to_string_lossy(),
-            "--filter",
-            &filters_txt.to_string_lossy(),
-        ],
+        serde_json::json!({
+            "action": extract_action,
+            "game_paks": paks_path,
+            "output_path": extract_dir.to_string_lossy(),
+            "filter_patterns": filter_patterns,
+        }),
     )
     .await?;
+    let stdout = resp.get("message").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let stderr = String::new();
 
     let uasset_files = find_files_recursive(&extract_dir, ".uasset");
     if uasset_files.is_empty() {
@@ -3968,11 +3848,17 @@ fn get_manual_cache_info() -> CacheInfo {
     }
 
     let _ = visit_dirs(&cache_dir, &mut file_count, &mut total_size);
+    let v2_manual = cache_store::scope_stats("manual");
+    file_count += v2_manual.file_count;
+    total_size += v2_manual.total_size_bytes;
 
     CacheInfo {
         file_count,
         total_size_bytes: total_size,
-        cache_dir: cache_dir.to_string_lossy().to_string(),
+        cache_dir: cache_store::cache_v2_root()
+            .join("manual")
+            .to_string_lossy()
+            .to_string(),
     }
 }
 
@@ -3980,7 +3866,8 @@ fn get_manual_cache_info() -> CacheInfo {
 fn clear_manual_cache() -> Result<(), String> {
     let cache_dir = get_manual_cache_dir();
     eprintln!("[DEBUG] Clearing manual extraction cache: {:?}", cache_dir);
-    instant_wipe_dir(&cache_dir)?;
+    let _ = instant_wipe_dir(&cache_dir);
+    let _ = cache_store::clear_scope_dir("manual");
     Ok(())
 }
 
@@ -4024,7 +3911,7 @@ async fn update_vfx_mod(
     let mod_path_obj = Path::new(&mod_path);
     let is_pak_input = mod_path_obj
         .extension()
-        .map_or(false, |e| e.eq_ignore_ascii_case("pak"));
+        .is_some_and(|e| e.eq_ignore_ascii_case("pak"));
 
     let resolved_mod_path = if is_pak_input {
         let utoc_candidate = mod_path_obj.with_extension("utoc");
@@ -4058,29 +3945,26 @@ async fn update_vfx_mod(
         resolved_mod_path
     ));
 
-    let extract_args = if is_iostore_container {
-        let mut args = vec![
-            "extract_iostore_legacy".to_string(),
-            paks_path,
-            temp_extract.to_string_lossy().to_string(),
-            "--mod".to_string(),
-            resolved_mod_path.clone(),
-        ];
-        if let Some(ref usm) = effective_usmap {
-            args.push("--usmap".to_string());
-            args.push(usm.clone());
-        }
-        args
+    let extract_req = if is_iostore_container {
+        serde_json::json!({
+            "action": "extract_iostore_legacy",
+            "game_paks": paks_path,
+            "mod_path": resolved_mod_path,
+            "output_path": temp_extract.to_string_lossy(),
+            "usmap_path": effective_usmap,
+            "with_deps": false,
+        })
     } else {
-        vec![
-            "extract_pak".to_string(),
-            resolved_mod_path.clone(),
-            temp_extract.to_string_lossy().to_string(),
-        ]
+        serde_json::json!({
+            "action": "extract_pak_all",
+            "file_path": resolved_mod_path,
+            "output_path": temp_extract.to_string_lossy(),
+        })
     };
 
-    let extract_refs: Vec<&str> = extract_args.iter().map(|s| s.as_str()).collect();
-    let (stdout, stderr) = run_uasset_tool_cli(&tool_path, &extract_refs).await?;
+    let extract_resp = run_worker_action(&state, &tool_path, extract_req).await?;
+    let stdout = extract_resp.get("message").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let stderr = String::new();
     telemetry::log_debug(format!("Updater extract output: {}", stdout));
     if !stderr.is_empty() {
         telemetry::log_warn(format!("Updater extract warning: {}", stderr));
@@ -4123,13 +4007,20 @@ async fn update_vfx_mod(
         output_bundle_base.display()
     ));
 
-    let repack_args = vec![
-        "create_mod_iostore".to_string(),
-        output_bundle_base.to_string_lossy().to_string(),
-        temp_extract.to_string_lossy().to_string(),
-    ];
-    let repack_refs: Vec<&str> = repack_args.iter().map(|s| s.as_str()).collect();
-    let (repack_stdout, repack_stderr) = run_uasset_tool_cli(&tool_path, &repack_refs).await?;
+    let repack_resp = run_worker_action(
+        &state,
+        &tool_path,
+        serde_json::json!({
+            "action": "create_mod_iostore",
+            "output_path": output_bundle_base.to_string_lossy(),
+            "input_dir": temp_extract.to_string_lossy(),
+            "compress": true,
+            "parallel": true,
+        }),
+    )
+    .await?;
+    let repack_stdout = repack_resp.get("message").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let repack_stderr = String::new();
     telemetry::log_debug(format!("Updater repack output: {}", repack_stdout));
     if !repack_stderr.is_empty() {
         telemetry::log_warn(format!("Updater repack warning: {}", repack_stderr));
@@ -4194,7 +4085,7 @@ pub struct ModPackageResult {
 }
 
 
-fn create_zip_archive(zip_path: &Path, files: &[(PathBuf, String)]) -> Result<(), String> {
+pub(crate) fn create_zip_archive(zip_path: &Path, files: &[(PathBuf, String)]) -> Result<(), String> {
     use std::io::Write;
     use zip::write::SimpleFileOptions;
 
@@ -4299,11 +4190,10 @@ async fn package_iostore_mod(
                 let _ = fs::create_dir_all(parent);
             }
 
-            if src_json_path.exists() {
-                if let Ok(_) = fs::copy(&src_json_path, &staged_json) {
+            if src_json_path.exists()
+                && fs::copy(&src_json_path, &staged_json).is_ok() {
                     staged_json_files.push(staged_json.to_string_lossy().to_string());
                 }
-            }
         }
     }
 
@@ -4402,32 +4292,21 @@ async fn package_iostore_mod(
 
         let output_base = output_dir_path.join(&package_base_name);
 
-        let mut cli_args = vec![
-            "create_mod_iostore".to_string(),
-            output_base.to_string_lossy().to_string(),
-            stage_root.to_string_lossy().to_string(),
-        ];
-
-        if !options.compress {
-            cli_args.push("--no-compress".to_string());
-        }
-
-        let cli_args_refs: Vec<&str> = cli_args.iter().map(|s| s.as_str()).collect();
-
-        let _ = app.emit(
-            "conversion-progress",
-            ConversionProgress {
-                progress_type: Some("progress".to_string()),
-                current: 1,
-                total: 2,
-                file_name: format!("Creating IoStore container for {}...", mod_name),
-                cached: false,
-                error: None,
-            },
-        );
-
-        telemetry::log_info(format!("[Mod Packaging] Creating IoStore containers for mod '{}' via UAssetTool...", mod_name));
-        let (stdout, stderr) = run_uasset_tool_cli(&tool_path, &cli_args_refs).await?;
+        telemetry::log_info(format!("[Mod Packaging] Creating IoStore containers for mod '{}' via warm worker...", mod_name));
+        let pack_resp = run_worker_action(
+            &state,
+            &tool_path,
+            serde_json::json!({
+                "action": "create_mod_iostore",
+                "output_path": output_base.to_string_lossy(),
+                "input_dir": stage_root.to_string_lossy(),
+                "compress": options.compress,
+                "parallel": true,
+            }),
+        )
+        .await?;
+        let stdout = pack_resp.get("message").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let stderr = String::new();
         eprintln!("[DEBUG] create_mod_iostore stdout: {}", stdout);
         if !stderr.is_empty() {
             eprintln!("[DEBUG] create_mod_iostore stderr: {}", stderr);
@@ -4461,11 +4340,10 @@ async fn package_iostore_mod(
                 zip_entries.push((pak_file.clone(), pak_file.file_name().unwrap().to_string_lossy().to_string()));
             }
 
-            if !zip_entries.is_empty() {
-                if let Ok(_) = create_zip_archive(&zip_path, &zip_entries) {
+            if !zip_entries.is_empty()
+                && create_zip_archive(&zip_path, &zip_entries).is_ok() {
                     result.zip_path = Some(zip_path.to_string_lossy().to_string());
                 }
-            }
         }
 
         telemetry::log_info(format!("[Mod Packaging] Successfully packaged '{}' (IoStore .utoc/.ucas/.pak created)", mod_name));
@@ -4516,6 +4394,7 @@ pub fn run() {
             settings: Mutex::new(settings),
             cache_index: Mutex::new(cache_index),
             tool_process: TokioMutex::new(None),
+            worker: TokioMutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             get_settings,
@@ -4565,6 +4444,13 @@ pub fn run() {
             create_bundle_zip,
             prune_unused_hero_assets,
             cleanup_temp_files,
+            fast_pipeline::load_hero_vfx_fast,
+            fast_pipeline::extract_manual_vfx_fast,
+            fast_pipeline::extract_disk_uassets_fast,
+            fast_pipeline::package_vfx_mod_fast,
+            fast_pipeline::save_workspace_wal,
+            fast_pipeline::load_workspace_wal,
+            fast_pipeline::clear_workspace_wal,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -4577,9 +4463,11 @@ pub fn run() {
                 };
 
                 if should_clear {
-                    // Clear VFX materials cache
+                    // Clear VFX materials cache (both v2 Zstd SQLite and legacy dirs)
                     let vfx_dir = get_hero_cache_dir().join("vfx");
                     let _ = instant_wipe_dir(&vfx_dir);
+                    let _ = cache_store::clear_scope_dir("heroes");
+                    let _ = cache_store::clear_scope_dir("manual");
 
                     // Clear conversion cache (JSON files) but preserve hero browser data
                     let cache_dir = get_cache_dir();

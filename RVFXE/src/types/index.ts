@@ -68,7 +68,7 @@ export interface ConversionProgress {
 }
 
 // ===== Sort Config =====
-export type SortDirection = 'ascending' | 'descending' | 'none';
+export type SortDirection = "ascending" | "descending" | "none";
 
 export interface SortConfig {
   key: string | null;
@@ -79,6 +79,7 @@ export interface SortConfig {
 export interface UassetSourceEntry {
   uassetPath: string;
   jsonPath: string;
+  cacheKey?: string;
 }
 
 export type UassetSourceMap = Record<string, UassetSourceEntry>;
@@ -133,7 +134,6 @@ export interface BatchHeroSlot {
 
 export type QueuedPresetSlot = BatchHeroSlot;
 
-
 export interface HeroRosterResult {
   heroes: HeroEntry[];
   cached: boolean;
@@ -166,7 +166,7 @@ export interface SessionEntry {
 
 // ===== Recipe-Based .rvfxp Preset (Version 2) =====
 export interface RvfxpRecipe {
-  mode: 'single' | 'shuffle' | 'procedural' | '12color';
+  mode: "single" | "shuffle" | "procedural" | "12color";
   masterColor: string;
   enemyColor?: string;
   shufflePalette?: string[];
@@ -191,7 +191,7 @@ export interface RvfxpSlot {
 
 export interface RvfxpPresetV2 {
   version: 2;
-  generator: 'RivalsVFXEditor';
+  generator: "RivalsVFXEditor";
   timestamp: string;
   isWorkspaceProfile?: boolean;
   recipe: RvfxpRecipe;
@@ -206,7 +206,7 @@ export interface ExportSlotConfig {
   heroId: string;
   heroName: string;
   customLabel: string;
-  exportMode: 'solo' | 'bundle';
+  exportMode: "solo" | "bundle";
   bundleGroup: string;
 }
 
@@ -222,7 +222,7 @@ export interface ExportMatrixOptions {
 }
 
 export interface PackagingOptions {
-  targetFormat: 'iostore' | 'raw_uassets';
+  targetFormat: "iostore" | "raw_uassets";
   compress: boolean;
   createZip: boolean;
   bundleName?: string;

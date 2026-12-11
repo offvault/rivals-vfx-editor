@@ -1,0 +1,11 @@
+@import "tailwindcss";
+
+@theme {
+  --font-mono: "DM Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --color-bg-4: #1e1f22;
+  --color-bg-3: #2b2d31;
+  --color-bg-2: #383a40;
+  --color-bg-1: #40434b;
+  --color-accent-main: #ccffff;
+  --color-accent-green: #248046;
+}

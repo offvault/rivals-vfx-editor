@@ -441,10 +441,20 @@ export function App() {
     const newRgba = hexToRgba(masterColor);
 
     const selectedList = colorParams.filter((p) => selectedParams.has(p.id));
-    const isFullApplication =
-      colorParams.length > 0 && selectedList.length >= Math.floor(colorParams.length * 0.8);
     const isEnemyOnlyApplication =
       selectedList.length > 0 && selectedList.every((p) => isEnemyParameter(p));
+    const nonEnemyChromaticTotal = colorParams.filter(
+      (p) => !isEnemyParameter(p) && (p.rgba.R !== p.rgba.G || p.rgba.G !== p.rgba.B),
+    ).length;
+    const selectedNonEnemyChromatic = selectedList.filter(
+      (p) => !isEnemyParameter(p) && (p.rgba.R !== p.rgba.G || p.rgba.G !== p.rgba.B),
+    ).length;
+    const isFullApplication =
+      !isEnemyOnlyApplication &&
+      colorParams.length > 0 &&
+      (selectedList.length >= Math.floor(colorParams.length * 0.8) ||
+        (nonEnemyChromaticTotal > 0 &&
+          selectedNonEnemyChromatic >= Math.floor(nonEnemyChromaticTotal * 0.8)));
 
     if (isFullApplication) {
       setActiveRecipeTracker((prev) => ({
@@ -1027,21 +1037,25 @@ export function App() {
             applyRecipeToParams(slotParams, effectiveRecipe);
           }
 
-          // Apply explicit sessionData overrides if provided (strictly separating enemy vs non-enemy fallback keys)
+          // Apply explicit sessionData overrides if provided (strictly separating enemy vs non-enemy
+          // for BOTH exact path and filename fallbacks so enemy red can never bleed onto friendly params)
           if (slot.sessionData && slot.sessionData.length > 0) {
-            const exactMap = new Map<string, RGBA>();
+            const friendlyExactMap = new Map<string, RGBA>();
+            const enemyExactMap = new Map<string, RGBA>();
             const friendlyFileMap = new Map<string, RGBA>();
             const enemyFileMap = new Map<string, RGBA>();
             for (const e of slot.sessionData) {
               if (e.rgba) {
-                exactMap.set(`${normalizePath(e.relativePath)}::${e.paramName}`, e.rgba);
+                const eKey = `${normalizePath(e.relativePath)}::${e.paramName}`;
                 const fKey = `${getFileName(e.relativePath)
                   .toLowerCase()
                   .replace(/\.json$/i, "")
                   .replace(/\.uasset$/i, "")}::${e.paramName}`;
                 if (isEnemyParameter(e)) {
+                  enemyExactMap.set(eKey, e.rgba);
                   enemyFileMap.set(fKey, e.rgba);
                 } else {
+                  friendlyExactMap.set(eKey, e.rgba);
                   friendlyFileMap.set(fKey, e.rgba);
                 }
               }
@@ -1052,11 +1066,10 @@ export function App() {
                 .toLowerCase()
                 .replace(/\.json$/i, "")
                 .replace(/\.uasset$/i, "")}::${param.paramName}`;
-              const matchRgba =
-                exactMap.get(exactKey) ||
-                (isEnemyParameter(param)
-                  ? enemyFileMap.get(fileKey)
-                  : friendlyFileMap.get(fileKey));
+              const paramIsEnemy = isEnemyParameter(param);
+              const matchRgba = paramIsEnemy
+                ? enemyExactMap.get(exactKey) || enemyFileMap.get(fileKey)
+                : friendlyExactMap.get(exactKey) || friendlyFileMap.get(fileKey);
               if (matchRgba) {
                 param.rgba = {
                   R: matchRgba.R ?? param.rgba.R,
@@ -1922,23 +1935,26 @@ export function App() {
   const applyRvfxpToLoadedParams = useCallback(
     (sessionData: SessionEntry[]) => {
       let updatedCount = 0;
+      const friendlyEntries = sessionData.filter((e) => !isEnemyParameter(e));
+      const enemyEntries = sessionData.filter((e) => isEnemyParameter(e));
       const newColorParams = colorParams.map((param) => {
+        const pool = isEnemyParameter(param) ? enemyEntries : friendlyEntries;
         const paramNorm = normalizePath(param.relativePath);
         const paramFileName = getFileName(param.relativePath)
           .toLowerCase()
           .replace(/\.json$/i, "")
           .replace(/\.uasset$/i, "");
-        let match = sessionData.find(
+        let match = pool.find(
           (e) => normalizePath(e.relativePath) === paramNorm && e.paramName === param.paramName,
         );
         if (!match)
-          match = sessionData.find(
+          match = pool.find(
             (e) =>
               pathsMatchSuffix(normalizePath(e.relativePath), paramNorm) &&
               e.paramName === param.paramName,
           );
         if (!match)
-          match = sessionData.find(
+          match = pool.find(
             (e) =>
               getFileName(e.relativePath)
                 .toLowerCase()
@@ -1976,12 +1992,14 @@ export function App() {
   const handleApplyRecipeFresh = useCallback(
     async (recipeToApply?: RvfxpRecipe) => {
       if (!pendingRvfxp) return;
-      const targetRecipe =
-        recipeToApply ||
-        pendingRvfxp.presetV2?.recipe ||
-        (pendingRvfxp.sessionData.length > 0
+      const inferred =
+        pendingRvfxp.sessionData.length > 0
           ? inferRecipeFromLegacySession(pendingRvfxp.sessionData)
-          : undefined);
+          : undefined;
+      let targetRecipe = recipeToApply || pendingRvfxp.presetV2?.recipe || inferred;
+      if (targetRecipe && !targetRecipe.enemyColor && inferred?.enemyColor) {
+        targetRecipe = { ...targetRecipe, enemyColor: inferred.enemyColor };
+      }
       const targetHeroId = pendingRvfxp.detectedHeroId || currentHeroId;
       if (!targetHeroId) {
         alert("Could not determine hero for this preset.");
@@ -2013,39 +2031,43 @@ export function App() {
             setProceduralJitter(targetRecipe.proceduralJitter);
         }
 
-        // If manualOverrides or explicit sessionData exist, apply any matching manual parameter tweaks on top
-        const overrides =
-          pendingRvfxp.presetV2?.manualOverrides || (!targetRecipe ? pendingRvfxp.sessionData : []);
+        // Apply saved overrides on top while strictly separating friendly vs enemy entries
+        const overrides = pendingRvfxp.presetV2?.manualOverrides || pendingRvfxp.sessionData || [];
         if (overrides.length > 0) {
-          for (const param of data.params) {
-            const paramNorm = normalizePath(param.relativePath);
-            const paramFileName = getFileName(param.relativePath)
+          const friendlyExact = new Map<string, RGBA>();
+          const enemyExact = new Map<string, RGBA>();
+          const friendlyFile = new Map<string, RGBA>();
+          const enemyFile = new Map<string, RGBA>();
+          for (const e of overrides) {
+            if (!e.rgba) continue;
+            const eKey = `${normalizePath(e.relativePath)}::${e.paramName}`;
+            const fKey = `${getFileName(e.relativePath)
               .toLowerCase()
               .replace(/\.json$/i, "")
-              .replace(/\.uasset$/i, "");
-            let match = overrides.find(
-              (e) => normalizePath(e.relativePath) === paramNorm && e.paramName === param.paramName,
-            );
-            if (!match)
-              match = overrides.find(
-                (e) =>
-                  pathsMatchSuffix(normalizePath(e.relativePath), paramNorm) &&
-                  e.paramName === param.paramName,
-              );
-            if (!match)
-              match = overrides.find(
-                (e) =>
-                  getFileName(e.relativePath)
-                    .toLowerCase()
-                    .replace(/\.json$/i, "")
-                    .replace(/\.uasset$/i, "") === paramFileName && e.paramName === param.paramName,
-              );
-            if (match?.rgba) {
+              .replace(/\.uasset$/i, "")}::${e.paramName}`;
+            if (isEnemyParameter(e)) {
+              enemyExact.set(eKey, e.rgba);
+              enemyFile.set(fKey, e.rgba);
+            } else {
+              friendlyExact.set(eKey, e.rgba);
+              friendlyFile.set(fKey, e.rgba);
+            }
+          }
+          for (const param of data.params) {
+            const eKey = `${normalizePath(param.relativePath)}::${param.paramName}`;
+            const fKey = `${getFileName(param.relativePath)
+              .toLowerCase()
+              .replace(/\.json$/i, "")
+              .replace(/\.uasset$/i, "")}::${param.paramName}`;
+            const matchRgba = isEnemyParameter(param)
+              ? enemyExact.get(eKey) || enemyFile.get(fKey)
+              : friendlyExact.get(eKey) || friendlyFile.get(fKey);
+            if (matchRgba) {
               param.rgba = {
-                R: match.rgba.R ?? param.rgba.R,
-                G: match.rgba.G ?? param.rgba.G,
-                B: match.rgba.B ?? param.rgba.B,
-                A: match.rgba.A ?? param.rgba.A,
+                R: matchRgba.R ?? param.rgba.R,
+                G: matchRgba.G ?? param.rgba.G,
+                B: matchRgba.B ?? param.rgba.B,
+                A: matchRgba.A ?? param.rgba.A,
               };
             }
           }

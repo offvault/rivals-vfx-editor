@@ -108,10 +108,84 @@ describe("Color Engine Parity & Regression Guards", () => {
 
   it("infers recipe from legacy session entries without crashing", () => {
     const recipe = inferRecipeFromLegacySession([
-      { relativePath: "1050/MI_A", paramName: "BaseColor", rgba: { R: 1, G: 0.2, B: 0.7, A: 1 } },
-      { relativePath: "1050/MI_Enemy", paramName: "EnemyColor", rgba: { R: 1, G: 0, B: 0, A: 1 } },
+      { relativePath: "1050/MI_A", paramName: "BaseColor", rgba: { R: 1, G: 0.44, B: 0.88, A: 1 } },
+      {
+        relativePath: "1050/MI_Enemy",
+        paramName: "EnemyColor",
+        rgba: { R: 1, G: 0, B: 0.29, A: 1 },
+      },
     ]);
     expect(recipe.masterColor).toMatch(/^#[0-9a-f]{6}$/i);
     expect(recipe.enemyColor).toMatch(/^#[0-9a-f]{6}$/i);
+  });
+
+  it("does not invent a fake enemyColor on all-black or multi-color shuffle presets", () => {
+    const blackPreset = inferRecipeFromLegacySession([
+      { relativePath: "1066/MI_A", paramName: "BaseColor", rgba: { R: 0, G: 0, B: 0, A: 1 } },
+      {
+        relativePath: "1066/MI_A",
+        paramName: "Step1Color_Enemy",
+        rgba: { R: 0, G: 0, B: 0, A: 1 },
+      },
+    ]);
+    expect(blackPreset.enemyColor).toBeUndefined();
+
+    const rgbShufflePreset = inferRecipeFromLegacySession([
+      { relativePath: "1052/MI_1", paramName: "Step1Color", rgba: { R: 1, G: 0, B: 0, A: 1 } },
+      { relativePath: "1052/MI_2", paramName: "Step2Color", rgba: { R: 0, G: 1, B: 0, A: 1 } },
+      { relativePath: "1052/MI_3", paramName: "Step3Color", rgba: { R: 0, G: 0, B: 1, A: 1 } },
+      {
+        relativePath: "1052/MI_1",
+        paramName: "Step1Color_Enemy",
+        rgba: { R: 1, G: 0, B: 0, A: 1 },
+      },
+      {
+        relativePath: "1052/MI_2",
+        paramName: "Step2Color_Enemy",
+        rgba: { R: 0, G: 1, B: 0, A: 1 },
+      },
+      {
+        relativePath: "1052/MI_3",
+        paramName: "Step3Color_Enemy",
+        rgba: { R: 0, G: 0, B: 1, A: 1 },
+      },
+    ]);
+    expect(rgbShufflePreset.enemyColor).toBeUndefined();
+  });
+
+  it("applies shuffle palette to enemy params instead of leaking stale masterColor when enemyColor is unset", () => {
+    const params: ColorParam[] = [
+      {
+        id: "f1",
+        fileName: "MI_F.json",
+        paramName: "Step1Color",
+        path: ["Exports", 0],
+        rgba: { R: 0.2, G: 0.5, B: 1.0, A: 1 },
+        originalRgba: { R: 0.2, G: 0.5, B: 1.0, A: 1 },
+        relativePath: "1052/MI_F.json",
+      },
+      {
+        id: "e1",
+        fileName: "MI_F.json",
+        paramName: "Step1Color_Enemy",
+        path: ["Exports", 0],
+        rgba: { R: 0.2, G: 0.5, B: 1.0, A: 1 },
+        originalRgba: { R: 0.2, G: 0.5, B: 1.0, A: 1 },
+        relativePath: "1052/MI_F.json",
+      },
+    ];
+
+    const recipe: RvfxpRecipe = {
+      mode: "shuffle",
+      masterColor: "#ff1a6a", // stale single-color picker value that must NOT bleed onto enemy!
+      shufflePalette: ["#00ff00", "#0000ff"],
+      preserveIntensity: true,
+      ignoreGrayscale: true,
+    };
+
+    applyRecipeToParams(params, recipe);
+    // Neither friendly nor enemy should receive stale #ff1a6a (R > 0.5)
+    expect(params[0].rgba.R).toBeCloseTo(0, 4);
+    expect(params[1].rgba.R).toBeCloseTo(0, 4);
   });
 });

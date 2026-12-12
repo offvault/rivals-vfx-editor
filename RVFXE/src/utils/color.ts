@@ -414,32 +414,78 @@ export function inferRecipeFromLegacySession(sessionData: SessionEntry[]): Rvfxp
     }
   }
 
-  // 3. Determine enemyColor
+  // 3. Determine enemyColor ONLY when enemy parameters form a tight single-hue cluster
+  //    that is genuinely distinct from the friendly color(s) (never invent fake enemy colors
+  //    on all-black/grayscale presets or average multi-color shuffle palettes into muddy red).
+  const circularHueDistDeg = (h1Deg: number, h2Deg: number): number => {
+    const diff = Math.abs(h1Deg - h2Deg) % 360;
+    return diff > 180 ? 360 - diff : diff;
+  };
+
   const chromaticEnemy = enemyEntries.filter((e) => isChromatic(e.rgba));
-  let enemyColor: string;
+  let enemyColor: string | undefined = undefined;
   if (chromaticEnemy.length > 0) {
-    let eSumR = 0,
-      eSumG = 0,
-      eSumB = 0;
+    const enemyBuckets: HueCluster[] = Array.from({ length: 12 }, (_, i) => ({
+      bucketIndex: i,
+      count: 0,
+      sumR: 0,
+      sumG: 0,
+      sumB: 0,
+    }));
     for (const e of chromaticEnemy) {
       const maxChan = Math.max(e.rgba.R, e.rgba.G, e.rgba.B, 1.0);
-      eSumR += e.rgba.R / maxChan;
-      eSumG += e.rgba.G / maxChan;
-      eSumB += e.rgba.B / maxChan;
+      const normR = e.rgba.R / maxChan;
+      const normG = e.rgba.G / maxChan;
+      const normB = e.rgba.B / maxChan;
+      const [eh] = rgbToHsl(normR, normG, normB);
+      const eDeg = (eh * 360) % 360;
+      const bIdx = Math.min(11, Math.max(0, Math.floor(eDeg / 30)));
+      enemyBuckets[bIdx].count++;
+      enemyBuckets[bIdx].sumR += normR;
+      enemyBuckets[bIdx].sumG += normG;
+      enemyBuckets[bIdx].sumB += normB;
     }
-    enemyColor = rgbaToDisplayHex(
-      eSumR / chromaticEnemy.length,
-      eSumG / chromaticEnemy.length,
-      eSumB / chromaticEnemy.length,
-    );
-  } else {
-    // Invert masterColor hue (+180°)
-    const masterRgb = hexToRgba(masterColor);
-    const [mh, ms, ml] = rgbToHsl(masterRgb.r, masterRgb.g, masterRgb.b);
-    let compH = mh + 0.5;
-    if (compH > 1) compH -= 1;
-    const [er, eg, eb] = hslToRgb(compH, Math.max(0.6, ms), ml);
-    enemyColor = rgbaToDisplayHex(er, eg, eb);
+
+    const sortedEnemyBuckets = enemyBuckets
+      .filter((b) => b.count > 0)
+      .sort((a, b) => b.count - a.count);
+    const primaryEnemy = sortedEnemyBuckets[0];
+    // Include adjacent bucket within ±30° for boundary hues (e.g. 358° and 2°)
+    let clusterCount = primaryEnemy.count;
+    let sumR = primaryEnemy.sumR;
+    let sumG = primaryEnemy.sumG;
+    let sumB = primaryEnemy.sumB;
+    for (let i = 1; i < sortedEnemyBuckets.length; i++) {
+      const b = sortedEnemyBuckets[i];
+      const deltaIdx = Math.abs(b.bucketIndex - primaryEnemy.bucketIndex);
+      if (deltaIdx === 1 || deltaIdx === 11) {
+        clusterCount += b.count;
+        sumR += b.sumR;
+        sumG += b.sumG;
+        sumB += b.sumB;
+      }
+    }
+
+    if (clusterCount / chromaticEnemy.length >= 0.7) {
+      const eAvgR = sumR / clusterCount;
+      const eAvgG = sumG / clusterCount;
+      const eAvgB = sumB / clusterCount;
+      const candidateHex = rgbaToDisplayHex(eAvgR, eAvgG, eAvgB);
+      const [eh] = rgbToHsl(eAvgR, eAvgG, eAvgB);
+      const enemyHueDeg = (eh * 360) % 360;
+
+      const friendlyHexes = mode === "shuffle" ? shufflePalette : [masterColor];
+      const matchesFriendlyHue = friendlyHexes.some((hex) => {
+        const frgb = hexToRgba(hex);
+        const [fh, fs] = rgbToHsl(frgb.r, frgb.g, frgb.b);
+        if (fs < 0.08) return false;
+        return circularHueDistDeg(enemyHueDeg, (fh * 360) % 360) <= 20;
+      });
+
+      if (!matchesFriendlyHue) {
+        enemyColor = candidateHex;
+      }
+    }
   }
 
   // 4. Brightness multiplier based on median peak
@@ -517,9 +563,9 @@ export function applyRecipeToParams(params: ColorParam[], recipe: RvfxpRecipe): 
     let targetRgb = masterRgb;
     if (isEnemy && enemyRgb) {
       targetRgb = enemyRgb;
-    } else if (!isEnemy && recipe.mode === "shuffle" && paramNameToColor[param.paramName]) {
+    } else if (recipe.mode === "shuffle" && paramNameToColor[param.paramName]) {
       targetRgb = hexToRgba(paramNameToColor[param.paramName]);
-    } else if (!isEnemy && recipe.mode === "procedural" && proceduralColors[i]) {
+    } else if (recipe.mode === "procedural" && proceduralColors[i]) {
       targetRgb = hexToRgba(proceduralColors[i]);
     }
 

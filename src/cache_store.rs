@@ -136,6 +136,33 @@ pub fn file_signature(path: Option<&str>) -> String {
     }
 }
 
+pub fn get_meta(db_path: &Path, key: &str) -> Result<Option<String>, String> {
+    if !db_path.exists() {
+        return Ok(None);
+    }
+    let conn = open_scoped_db(db_path)?;
+    let mut stmt = conn
+        .prepare("SELECT value FROM meta WHERE key = ?1")
+        .map_err(|e| e.to_string())?;
+    let mut rows = stmt.query(params![key]).map_err(|e| e.to_string())?;
+    if let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        let val: String = row.get(0).map_err(|e| e.to_string())?;
+        Ok(Some(val))
+    } else {
+        Ok(None)
+    }
+}
+
+pub fn set_meta(db_path: &Path, key: &str, value: &str) -> Result<(), String> {
+    let conn = open_scoped_db(db_path)?;
+    conn.execute(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+        params![key, value],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// Normalize a relative path to lowercase forward-slash `.uasset` key for reliable lookup.
 pub fn normalize_asset_key(rel: &str) -> String {
     let s = rel.replace('\\', "/").trim_start_matches('/').to_string();

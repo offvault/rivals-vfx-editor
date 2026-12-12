@@ -20,17 +20,7 @@ use std::time::Instant;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, State};
 
-const COMBAT_VFX_EXCLUDES: &[&str] = &[
-    "MVP",
-    "Celebration",
-    "Lobby",
-    "ShowFigure",
-    "Show",
-    "Emote",
-    "Gallery",
-    "Select",
-    "Pose",
-];
+const HERO_EXTRACT_SCHEMA_VERSION: &str = "full_v4";
 
 const MANUAL_EXTRACT_PARAM_CHUNK: usize = 2000;
 
@@ -233,9 +223,17 @@ pub async fn load_hero_vfx_fast(
 
     let filter_json = serde_json::to_string(&filter_dict).unwrap_or_default();
     let usmap_sig = cache_store::file_signature(usmap_path.as_deref());
-    let params_cache_key = cache_store::hash_key(&[&usmap_sig, &filter_json, "v3_direct_map"]);
+    let params_cache_key =
+        cache_store::hash_key(&[&usmap_sig, &filter_json, HERO_EXTRACT_SCHEMA_VERSION]);
 
-    if should_force {
+    // Auto-invalidate stale partial v3 caches (which excluded Lobby/MVP/Emote VFX)
+    let is_current_schema = cache_store::get_meta(&db_path, "extract_version")
+        .ok()
+        .flatten()
+        .as_deref()
+        == Some(HERO_EXTRACT_SCHEMA_VERSION);
+
+    if should_force || (db_path.exists() && !is_current_schema) {
         let _ = cache_store::unlink_db(&db_path);
     }
 
@@ -303,13 +301,13 @@ pub async fn load_hero_vfx_fast(
             2,
             format!(
                 "Extracting {} for Hero {hero_id}...",
-                if is_ko { "KO prompts" } else { "combat VFX" }
+                if is_ko { "KO prompts" } else { "all hero VFX" }
             ),
             false,
         );
         telemetry::log_info(format!(
             "[Hero {hero_id}] Extracting {} via warm cached worker...",
-            if is_ko { "KO prompts" } else { "combat VFX" }
+            if is_ko { "KO prompts" } else { "all hero VFX (Combat + Lobby + MVP + Emote)" }
         ));
 
         let filter_pattern = if is_ko {
@@ -318,17 +316,15 @@ pub async fn load_hero_vfx_fast(
             format!("VFX/Materials/Characters/{hero_id}/")
         };
 
+        // Extract 100% of hero VFX materials (matching v3.6.0 full asset coverage so Lobby,
+        // MVP, Emote, Hero Select, and all skin combat materials are all included in exported mods).
         let req = if worker::is_sota_worker(&worker_exe) {
-            let mut r = serde_json::json!({
+            serde_json::json!({
                 "action": "extract_iostore_cached",
                 "game_paks": paks,
                 "output_path": work_dir.to_string_lossy(),
                 "filter_patterns": [filter_pattern],
-            });
-            if !is_ko {
-                r["exclude_patterns"] = serde_json::json!(COMBAT_VFX_EXCLUDES);
-            }
-            r
+            })
         } else {
             serde_json::json!({
                 "action": "extract_iostore_legacy",
@@ -441,6 +437,7 @@ pub async fn load_hero_vfx_fast(
             active_paths.len(),
         );
     }
+    let _ = cache_store::set_meta(&db_path, "extract_version", HERO_EXTRACT_SCHEMA_VERSION);
 
     let active_asset_keys = cache_store::list_cached_asset_keys(&db_path).unwrap_or_default();
     let elapsed_ms = t0.elapsed().as_millis() as u64;

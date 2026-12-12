@@ -40,8 +40,9 @@ public static class WorkerProgram
 
     public static int Main(string[] args)
     {
-        Console.InputEncoding = Encoding.UTF8;
-        Console.OutputEncoding = Encoding.UTF8;
+        var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        Console.InputEncoding = utf8NoBom;
+        Console.OutputEncoding = utf8NoBom;
 
         // If CLI args are passed directly (legacy fallback), forward to UAssetTool.Program.Main
         if (args.Length > 0)
@@ -54,6 +55,7 @@ public static class WorkerProgram
         {
             string? line = Console.ReadLine();
             if (line == null) break;
+            line = line.TrimStart('\uFEFF');
             if (string.IsNullOrWhiteSpace(line)) continue;
 
             object response;

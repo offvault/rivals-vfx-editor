@@ -422,20 +422,19 @@ fn phase1_sota_benchmark() {
 
     println!("=== PHASE 1 SOTA BENCHMARK (RivalsVfxWorker + Zstd SQLite, Zero Double-JSON) ===");
 
-    // 1. First hero (cold ZenContext load + extract)
+    // 1. First hero (cold ZenContext load + FULL hero VFX extract matching v3.6.0 coverage)
     let t0 = Instant::now();
     let r1 = send(&serde_json::json!({
         "action": "extract_iostore_cached",
         "game_paks": GAME_PAKS_DIR,
         "output_path": ext_1066.to_string_lossy(),
         "filter_patterns": ["VFX/Materials/Characters/1066/"],
-        "exclude_patterns": ["MVP","Celebration","Lobby","ShowFigure","Show","Emote","Gallery","Select","Pose"],
     }));
     let t_ext1 = t0.elapsed();
     assert_eq!(r1["success"], true, "extract 1066 failed: {r1}");
     let uassets_1066 = find_files_with_ext(&ext_1066, "uasset");
     println!(
-        "[1] Hero 1066 extract_iostore_cached (cold context): {:.2}s | {} uassets | {}",
+        "[1] Hero 1066 extract_iostore_cached (cold context, FULL hero VFX): {:.2}s | {} uassets | {}",
         t_ext1.as_secs_f64(),
         uassets_1066.len(),
         r1["message"]
@@ -448,7 +447,6 @@ fn phase1_sota_benchmark() {
         "game_paks": GAME_PAKS_DIR,
         "output_path": ext_1017.to_string_lossy(),
         "filter_patterns": ["VFX/Materials/Characters/1017/"],
-        "exclude_patterns": ["MVP","Celebration","Lobby","ShowFigure","Show","Emote","Gallery","Select","Pose"],
     }));
     let t_ext2 = t1.elapsed();
     assert_eq!(r2["success"], true, "extract 1017 failed: {r2}");
@@ -493,7 +491,12 @@ fn phase1_sota_benchmark() {
         active.len(),
         uassets_1066.len()
     );
-    assert!(params.len() > 1800, "expected >1800 combat VFX color params for Hero 1066, got {}", params.len());
+    assert!(
+        params.len() > 3500 && active.len() >= 700,
+        "expected full v3.6.0 parity (>3500 params, >=700 active files) for Hero 1066, got {} params across {} files",
+        params.len(),
+        active.len()
+    );
 
     // 4. Parallel Zstd SQLite ingest + instant cache-hit reload
     let t3 = Instant::now();
